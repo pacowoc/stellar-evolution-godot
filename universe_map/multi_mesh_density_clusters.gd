@@ -75,7 +75,7 @@ class Cluster:
 	var radius: float
 	var orientation: Quaternion
 	var elongation: float
-	var location: Array[Vector3i]
+	var location: Vector3i
 	var chunk_coordinate: Vector3i
 
 	func _init(
@@ -83,7 +83,7 @@ class Cluster:
 		p_radius: float,
 		p_orientation: Quaternion,
 		p_elongation: float,
-		p_location: Array[Vector3i],
+		p_location: Vector3i,
 		p_chunk_coordinate: Vector3i
 	) -> void:
 		position = p_position
@@ -160,24 +160,20 @@ func get_required_chunk_coordinates(
 	center: Vector3i
 ) -> Array[Vector3i]:
 	var result: Array[Vector3i] = []
-
-	for z in range(-CHUNK_RADIUS, CHUNK_RADIUS + 1):
-		for y in range(-CHUNK_RADIUS, CHUNK_RADIUS + 1):
-			for x in range(-CHUNK_RADIUS, CHUNK_RADIUS + 1):
-				result.append(
-					center + Vector3i(x, y, z)
-				)
+	if(universe_map_state.coord_layers.size() <= CLUSTER_START_LAYER):
+		for z in range(-CHUNK_RADIUS, CHUNK_RADIUS + 1):
+			for y in range(-CHUNK_RADIUS, CHUNK_RADIUS + 1):
+				for x in range(-CHUNK_RADIUS, CHUNK_RADIUS + 1):
+					result.append(
+						center + Vector3i(x, y, z)
+					)
+	else:
+		result.append(center)
 
 	return result
 
 func update_chunk_window() -> void:
 	var new_center := get_current_chunk_coordinate()
-
-	if (
-		not cluster_chunks.is_empty()
-		and new_center == active_chunk_coordinate
-	):
-		return
 
 	var required := get_required_chunk_coordinates(new_center)
 	var required_set: Dictionary = {}
@@ -778,25 +774,14 @@ func generate_chunk(
 			data.decode_s32(offset + 56)
 		)
 
-		var full_location: Array[Vector3i] = (
-			universe_map_state.coord_layers.duplicate()
-		)
 
-		while full_location.size() < CLUSTER_START_LAYER:
-			full_location.append(
-				Vector3i.ZERO
-			)
-
-		full_location.append(
-			cell_location
-		)
 
 		result[i] = Cluster.new(
 			cluster_position,
 			radius,
 			orientation,
 			elongation,
-			full_location,
+			cell_location,
 			chunk_coordinate
 		)
 
@@ -825,6 +810,7 @@ func rebuild() -> void:
 	var instance_index := 0
 
 	for chunk_coordinate : Vector3i in cluster_chunks:
+			
 		var chunk_clusters: Array[Cluster] = (
 			cluster_chunks[chunk_coordinate]
 		)

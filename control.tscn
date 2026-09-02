@@ -77,7 +77,7 @@ size = Vector3(3, 3, 3)
 script = ExtResource("2_62e2m")
 volume_size = Vector3(3, 3, 3)
 default_zoom = 9.0
-luminosity_multiplier = 9.0
+luminosity_multiplier = 10.0
 
 [node name="Camera3D" type="Camera3D" parent="SubViewportContainer/UniverseMap/WorldEnvironment" unique_id=1569338576]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1.1367912)
@@ -99,6 +99,7 @@ highlight = NodePath("CellHighlight")
 [node name="CellHighlight" type="MeshInstance3D" parent="SubViewportContainer/UniverseMap/Grid" unique_id=991813028]
 visible = false
 transparency = 0.99
+cast_shadow = 0
 mesh = SubResource("BoxMesh_kbped")
 
 [node name="ScaleLabel" type="Label3D" parent="SubViewportContainer/UniverseMap" unique_id=2146896622]

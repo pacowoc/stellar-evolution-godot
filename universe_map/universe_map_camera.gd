@@ -27,7 +27,6 @@ func _process(delta: float) -> void:
 	yaw += rotation_input.x * rotation_speed * delta
 	pitch += rotation_input.y * rotation_speed * delta
 
-	# Prevent the camera from going upside-down.
 	pitch = clamp(pitch, -PI / 2.0 + 0.01, PI / 2.0 - 0.01)
 
 	update_camera()
