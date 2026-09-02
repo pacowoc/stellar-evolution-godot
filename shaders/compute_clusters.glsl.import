@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://f7vxfueli8xx"
+path="res://.godot/imported/compute_clusters.glsl-ea87f82a50b81a586c0daec5f9ceb633.res"
+
+[deps]
+
+source_file="res://shaders/compute_clusters.glsl"
+dest_files=["res://.godot/imported/compute_clusters.glsl-ea87f82a50b81a586c0daec5f9ceb633.res"]
+
+[params]
+
