@@ -1,11 +1,10 @@
 [gd_scene format=3 uid="uid://bbfsfr7300r5x"]
 
-[ext_resource type="Script" uid="uid://n12lbanacc7u" path="res://universe_map/volume_mesh_density_filament.gd" id="2_62e2m"]
-[ext_resource type="Script" uid="uid://b6ndkiugmgel8" path="res://universe_map/universe_map_camera.gd" id="2_qtu10"]
-[ext_resource type="Script" uid="uid://ckye3x6inveem" path="res://universe_map/multi_mesh_density_clusters.gd" id="3_kbped"]
-[ext_resource type="Script" uid="uid://dkw1k0o3jmnto" path="res://universe_map/universe_map_state.gd" id="3_qtu10"]
-[ext_resource type="Script" uid="uid://bnoyxa6l8kxcv" path="res://universe_map/grid.gd" id="4_ee4bf"]
-[ext_resource type="Script" uid="uid://dyiui8j0ostlc" path="res://universe_map/scale_label.gd" id="6_fj5cn"]
+[ext_resource type="Script" uid="uid://b3f4ch5s0h81o" path="res://UniverseMap/FilamentFogVolume.cs" id="1_kbped"]
+[ext_resource type="Script" uid="uid://s1ww871uev2u" path="res://UniverseMap/OrbitCamera.cs" id="2_fj5cn"]
+[ext_resource type="Script" uid="uid://3yvq65th1vo" path="res://UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterMultiMesh.cs" id="3_kbped"]
+[ext_resource type="Script" uid="uid://dsfc1t3loi6c4" path="res://UniverseMap/UniverseMapState.cs" id="4_iy58a"]
+[ext_resource type="Script" uid="uid://bfg778jdyvjv8" path="res://UniverseMap/UniverseMapGrid.cs" id="5_6a6wx"]
 
 [sub_resource type="Environment" id="Environment_qtu10"]
 volumetric_fog_enabled = true
@@ -13,6 +12,8 @@ volumetric_fog_density = 0.0
 volumetric_fog_gi_inject = 0.0
 volumetric_fog_anisotropy = 0.0
 volumetric_fog_length = 32.0
+
+[sub_resource type="PlaceholderMesh" id="PlaceholderMesh_au3rs"]
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ee4bf"]
 transparency = 1
@@ -23,30 +24,6 @@ albedo_color = Color(5.0055983e-06, 0.9878461, 0.84611475, 1)
 [sub_resource type="BoxMesh" id="BoxMesh_kbped"]
 material = SubResource("StandardMaterial3D_ee4bf")
 
-[sub_resource type="FontFile" id="FontFile_kbped"]
-subpixel_positioning = 0
-msdf_pixel_range = 14
-msdf_size = 128
-cache/0/variation_coordinates = {}
-cache/0/face_index = 0
-cache/0/embolden = 0.0
-cache/0/transform = Transform2D(1, 0, 0, 1, 0, 0)
-cache/0/spacing_top = 0
-cache/0/spacing_bottom = 0
-cache/0/spacing_space = 0
-cache/0/spacing_glyph = 0
-cache/0/baseline_offset = 0.0
-cache/0/16/0/ascent = 0.0
-cache/0/16/0/descent = 0.0
-cache/0/16/0/underline_position = 0.0
-cache/0/16/0/underline_thickness = 0.0
-cache/0/16/0/scale = 1.0
-cache/0/32/0/ascent = 0.0
-cache/0/32/0/descent = 0.0
-cache/0/32/0/underline_position = 0.0
-cache/0/32/0/underline_thickness = 0.0
-cache/0/32/0/scale = 1.0
-
 [node name="Primary" type="Control" unique_id=316543342]
 layout_mode = 3
 anchors_preset = 15
@@ -54,19 +31,15 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
+layout_direction = 1
 
 [node name="SubViewportContainer" type="SubViewportContainer" parent="." unique_id=1377612309]
-clip_contents = true
-layout_mode = 1
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-grow_horizontal = 2
-grow_vertical = 2
+layout_mode = 0
+offset_right = 512.0
+offset_bottom = 512.0
 
 [node name="UniverseMap" type="SubViewport" parent="SubViewportContainer" unique_id=612093476]
 handle_input_locally = false
-size = Vector2i(1152, 648)
 render_target_update_mode = 4
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="SubViewportContainer/UniverseMap" unique_id=4819432]
@@ -74,42 +47,30 @@ environment = SubResource("Environment_qtu10")
 
 [node name="Filament" type="FogVolume" parent="SubViewportContainer/UniverseMap/WorldEnvironment" unique_id=1624634351]
 size = Vector3(3, 3, 3)
-script = ExtResource("2_62e2m")
-volume_size = Vector3(3, 3, 3)
-default_zoom = 9.0
-luminosity_multiplier = 10.0
+script = ExtResource("1_kbped")
+VolumeSize = Vector3(3, 3, 3)
+DefaultZoom = 9.0
+LuminosityMultiplier = 5.0
 
 [node name="Camera3D" type="Camera3D" parent="SubViewportContainer/UniverseMap/WorldEnvironment" unique_id=1569338576]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1.1367912)
-script = ExtResource("2_qtu10")
-orbit_distance = 3.0
+script = ExtResource("2_fj5cn")
+OrbitDistance = 4.0
 
 [node name="Clusters" type="MultiMeshInstance3D" parent="SubViewportContainer/UniverseMap/WorldEnvironment" unique_id=480448344]
 script = ExtResource("3_kbped")
-default_zoom = 9.0
-density_power = 1.5
+DefaultZoom = 9.0
 
 [node name="UniverseMapState" type="Node" parent="SubViewportContainer/UniverseMap" unique_id=1676047955]
-script = ExtResource("3_qtu10")
+script = ExtResource("4_iy58a")
 
-[node name="Grid" type="MeshInstance3D" parent="SubViewportContainer/UniverseMap" unique_id=774626641 node_paths=PackedStringArray("highlight")]
-script = ExtResource("4_ee4bf")
-highlight = NodePath("CellHighlight")
+[node name="Grid" type="MeshInstance3D" parent="SubViewportContainer/UniverseMap" unique_id=774626641 node_paths=PackedStringArray("Highlight")]
+mesh = SubResource("PlaceholderMesh_au3rs")
+script = ExtResource("5_6a6wx")
+Highlight = NodePath("CellHighlight")
 
 [node name="CellHighlight" type="MeshInstance3D" parent="SubViewportContainer/UniverseMap/Grid" unique_id=991813028]
 visible = false
 transparency = 0.99
 cast_shadow = 0
 mesh = SubResource("BoxMesh_kbped")
-
-[node name="ScaleLabel" type="Label3D" parent="SubViewportContainer/UniverseMap" unique_id=2146896622]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1.6, 1.6)
-text = "200Mpc"
-font = SubResource("FontFile_kbped")
-script = ExtResource("6_fj5cn")
-
-[connection signal="universe_layer_changed" from="SubViewportContainer/UniverseMap/UniverseMapState" to="SubViewportContainer/UniverseMap/WorldEnvironment/Filament" method="_on_universe_map_state_universe_layer_changed"]
-[connection signal="universe_layer_changed" from="SubViewportContainer/UniverseMap/UniverseMapState" to="SubViewportContainer/UniverseMap/WorldEnvironment/Clusters" method="_on_universe_map_state_universe_layer_changed"]
-[connection signal="universe_layer_changed" from="SubViewportContainer/UniverseMap/UniverseMapState" to="SubViewportContainer/UniverseMap/ScaleLabel" method="_on_universe_map_state_universe_layer_changed"]
-[connection signal="universe_origin_changed" from="SubViewportContainer/UniverseMap/UniverseMapState" to="SubViewportContainer/UniverseMap/WorldEnvironment/Filament" method="_on_universe_map_state_universe_origin_changed"]
-[connection signal="universe_origin_changed" from="SubViewportContainer/UniverseMap/UniverseMapState" to="SubViewportContainer/UniverseMap/WorldEnvironment/Clusters" method="_on_universe_map_state_universe_origin_changed"]

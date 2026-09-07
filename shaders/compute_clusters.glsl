@@ -127,12 +127,7 @@ vec4 worleyF1F4(vec3 p, uint seed, float freq) {
 			for (int z = -1; z <= 1; z++) {
 				vec3 iv = vec3(x, y, z);
 				vec3 dv = iv - f;
-
-				vec3 q =
-					dv +
-					0.99 *
-					hash3(n + iv + seed_base);
-
+				vec3 q = dv + hash3(n + iv + seed_base);
 				float d = dot(q, q);
 
 				f4 = min(f4, max(f3, d));
@@ -146,7 +141,7 @@ vec4 worleyF1F4(vec3 p, uint seed, float freq) {
 	return vec4(f1, f2, f3, f4);
 }
 
-float get_noise_base(vec3 p, uint seed, uint octave_count) {
+vec2 get_noise_base(vec3 p, uint seed, uint octave_count) {
 	vec3 warped = domain_warp(p, seed, octave_count);
 
 	vec4 w = worleyF1F4(
@@ -165,18 +160,11 @@ float get_noise_base(vec3 p, uint seed, uint octave_count) {
 		20.0
 	);
 
-	return clamp(
-		0.25 * v1 +
-		0.75 * v2,
-		0.0,
-		1.0
-	);
+	return vec2(v1 * 0.25 + v2 * 0.75, v2 / v1);
 }
 
 vec3 cell_random_position(ivec3 cell, uint seed) {
-	vec3 p =
-		vec3(cell) +
-		vec3(17.13, 53.71, 91.37);
+	vec3 p = vec3(cell) + vec3(17.13, 53.71, 91.37);
 
 	p += float(seed) *
 		vec3(0.00131, 0.00217, 0.00371);
@@ -185,9 +173,7 @@ vec3 cell_random_position(ivec3 cell, uint seed) {
 }
 
 float cell_random(ivec3 cell, uint seed, uint channel) {
-	vec3 p =
-		vec3(cell) +
-		vec3(17.13, 53.71, 91.37);
+	vec3 p = vec3(cell) + vec3(17.13, 53.71, 91.37);
 
 	p += float(seed) *
 		vec3(0.00131, 0.00217, 0.00371);
@@ -204,6 +190,7 @@ uint hash_uint(uint x) {
 	x ^= x >> 15u;
 	x *= 0x846CA68Bu;
 	x ^= x >> 16u;
+
 	return x;
 }
 
@@ -298,7 +285,7 @@ vec3 compute_density_gradient(
 	uint seed,
 	uint octave_count
 ) {
-	float eps = 0.001;
+	float eps = 0.02;
 	vec3 grad;
 
 	grad.x = (
@@ -306,12 +293,12 @@ vec3 compute_density_gradient(
 			p + vec3(eps, 0.0, 0.0),
 			seed,
 			octave_count
-		) -
+		).x -
 		get_noise_base(
 			p - vec3(eps, 0.0, 0.0),
 			seed,
 			octave_count
-		)
+		).x
 	) / (2.0 * eps);
 
 	grad.y = (
@@ -319,12 +306,12 @@ vec3 compute_density_gradient(
 			p + vec3(0.0, eps, 0.0),
 			seed,
 			octave_count
-		) -
+		).x -
 		get_noise_base(
 			p - vec3(0.0, eps, 0.0),
 			seed,
 			octave_count
-		)
+		).x
 	) / (2.0 * eps);
 
 	grad.z = (
@@ -332,12 +319,12 @@ vec3 compute_density_gradient(
 			p + vec3(0.0, 0.0, eps),
 			seed,
 			octave_count
-		) -
+		).x -
 		get_noise_base(
 			p - vec3(0.0, 0.0, eps),
 			seed,
 			octave_count
-		)
+		).x
 	) / (2.0 * eps);
 
 	return grad;
@@ -365,17 +352,11 @@ vec4 align_orientation_to_filament(
 		: vec3(1.0, 0.0, 0.0);
 
 	vec3 tangent1 = normalize(
-		cross(
-			grad_dir,
-			up
-		)
+		cross(grad_dir, up)
 	);
 
 	vec3 tangent2 = normalize(
-		cross(
-			grad_dir,
-			tangent1
-		)
+		cross(grad_dir, tangent1)
 	);
 
 	float angle =
@@ -422,17 +403,9 @@ vec4 align_orientation_to_filament(
 	);
 
 	mat3 rot_mat = mat3(
-		local_x.x,
-		local_y.x,
-		local_z.x,
-
-		local_x.y,
-		local_y.y,
-		local_z.y,
-
-		local_x.z,
-		local_y.z,
-		local_z.z
+		local_x.x, local_y.x, local_z.x,
+		local_x.y, local_y.y, local_z.y,
+		local_x.z, local_y.z, local_z.z
 	);
 
 	float trace =
@@ -448,28 +421,14 @@ vec4 align_orientation_to_filament(
 			sqrt(trace + 1.0);
 
 		quat = vec4(
-			(
-				rot_mat[2][1] -
-				rot_mat[1][2]
-			) * s,
-
-			(
-				rot_mat[0][2] -
-				rot_mat[2][0]
-			) * s,
-
-			(
-				rot_mat[1][0] -
-				rot_mat[0][1]
-			) * s,
-
+			(rot_mat[2][1] - rot_mat[1][2]) * s,
+			(rot_mat[0][2] - rot_mat[2][0]) * s,
+			(rot_mat[1][0] - rot_mat[0][1]) * s,
 			0.25 / s
 		);
 	} else if (
-		rot_mat[0][0] >
-		rot_mat[1][1] &&
-		rot_mat[0][0] >
-		rot_mat[2][2]
+		rot_mat[0][0] > rot_mat[1][1] &&
+		rot_mat[0][0] > rot_mat[2][2]
 	) {
 		float s =
 			2.0 *
@@ -482,26 +441,11 @@ vec4 align_orientation_to_filament(
 
 		quat = vec4(
 			0.25 * s,
-
-			(
-				rot_mat[0][1] +
-				rot_mat[1][0]
-			) / s,
-
-			(
-				rot_mat[0][2] +
-				rot_mat[2][0]
-			) / s,
-
-			(
-				rot_mat[2][1] -
-				rot_mat[1][2]
-			) / s
+			(rot_mat[0][1] + rot_mat[1][0]) / s,
+			(rot_mat[0][2] + rot_mat[2][0]) / s,
+			(rot_mat[2][1] - rot_mat[1][2]) / s
 		);
-	} else if (
-		rot_mat[1][1] >
-		rot_mat[2][2]
-	) {
+	} else if (rot_mat[1][1] > rot_mat[2][2]) {
 		float s =
 			2.0 *
 			sqrt(
@@ -509,26 +453,13 @@ vec4 align_orientation_to_filament(
 				rot_mat[1][1] -
 				rot_mat[0][0] -
 				rot_mat[2][2]
-			)
-		;
+			);
 
 		quat = vec4(
-			(
-				rot_mat[0][1] +
-				rot_mat[1][0]
-			) / s,
-
+			(rot_mat[0][1] + rot_mat[1][0]) / s,
 			0.25 * s,
-
-			(
-				rot_mat[1][2] +
-				rot_mat[2][1]
-			) / s,
-
-			(
-				rot_mat[0][2] -
-				rot_mat[2][0]
-			) / s
+			(rot_mat[1][2] + rot_mat[2][1]) / s,
+			(rot_mat[0][2] - rot_mat[2][0]) / s
 		);
 	} else {
 		float s =
@@ -541,22 +472,10 @@ vec4 align_orientation_to_filament(
 			);
 
 		quat = vec4(
-			(
-				rot_mat[0][2] +
-				rot_mat[2][0]
-			) / s,
-
-			(
-				rot_mat[1][2] +
-				rot_mat[2][1]
-			) / s,
-
+			(rot_mat[0][2] + rot_mat[2][0]) / s,
+			(rot_mat[1][2] + rot_mat[2][1]) / s,
 			0.25 * s,
-
-			(
-				rot_mat[1][0] -
-				rot_mat[0][1]
-			) / s
+			(rot_mat[1][0] - rot_mat[0][1]) / s
 		);
 	}
 
@@ -564,10 +483,7 @@ vec4 align_orientation_to_filament(
 }
 
 void main() {
-	ivec3 cell = ivec3(
-		gl_GlobalInvocationID.xyz
-	);
-
+	ivec3 cell = ivec3(gl_GlobalInvocationID.xyz);
 	int cells = params.basic.z;
 
 	if (
@@ -581,17 +497,7 @@ void main() {
 	uint universe_seed = uint(params.basic.x);
 	uint chunk_seed = get_chunk_seed();
 
-	// --------------------------------------------------------
-	// Local position inside this chunk.
-	//
-	// Range:
-	// [-0.5, +0.5]
-	//
-	// Every chunk therefore occupies exactly one unit.
-	// --------------------------------------------------------
-
-	float cell_size =
-		1.0 / float(cells);
+	float cell_size = 1.0 / float(cells);
 
 	vec3 rand_pos =
 		cell_random_position(
@@ -613,40 +519,23 @@ void main() {
 		) *
 		cell_size;
 
-	// --------------------------------------------------------
-	// Global layer-3 chunk-space position.
-	//
-	// IMPORTANT:
-	//
-	// params.chunk is the layer-3 coordinate.
-	//
-	// chunk  0 -> [-0.5, +0.5]
-	// chunk  1 -> [+0.5, +1.5]
-	// chunk -1 -> [-1.5, -0.5]
-	// --------------------------------------------------------
-
 	vec3 global_chunk_pos =
 		local_chunk_pos +
 		vec3(params.chunk);
-
-	// --------------------------------------------------------
-	// Continuous universe field position.
-	//
-	// params.origin contains only the coarser layers.
-	// params.chunk contains layer 3.
-	// --------------------------------------------------------
 
 	vec3 field_pos =
 		global_chunk_pos *
 		params.volume.xyz +
 		params.origin.xyz;
 
-	float density =
+	vec2 densities =
 		get_noise_base(
 			field_pos,
 			universe_seed,
 			uint(params.basic.y)
 		);
+
+	float density = densities.x;
 
 	if (density <= params.density.x) {
 		return;
@@ -673,30 +562,26 @@ void main() {
 		) *
 		params.density.z;
 
-	float spawn_random =
+	if (
 		cell_random(
 			cell,
 			chunk_seed,
 			0u
-		);
-
-	if (spawn_random > probability) {
+		) > probability
+	) {
 		return;
 	}
-
-	float radius_random =
-		cell_random(
-			cell,
-			chunk_seed,
-			1u
-		);
 
 	float radius =
 		sample_exponential(
 			params.radius.x,
 			params.radius.z,
-			params.radius.y,
-			radius_random
+			params.radius.y * densities.y,
+			cell_random(
+				cell,
+				chunk_seed,
+				1u
+			)
 		);
 
 	float elongation =
@@ -795,12 +680,6 @@ void main() {
 	if (index >= max_clusters) {
 		return;
 	}
-
-	// --------------------------------------------------------
-	// Output position stays LOCAL to the chunk.
-	//
-	// CPU rebuild() adds the relative chunk coordinate.
-	// --------------------------------------------------------
 
 	output_data.clusters[index].position_radius =
 		vec4(
