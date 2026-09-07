@@ -1,5 +1,7 @@
 using Godot;
 
+namespace StellarEvolution.UniverseMap;
+
 public partial class GalaxyClusterMultiMesh
 {
     protected sealed class Cluster

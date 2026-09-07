@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using Godot;
 
+namespace StellarEvolution.UniverseMap;
+
 public partial class GalaxyClusterMultiMesh
 {
     // ============================================================

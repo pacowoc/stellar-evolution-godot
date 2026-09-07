@@ -1,167 +1,12 @@
-using Godot;
 using System;
 using System.Collections.Generic;
+using Godot;
 
-public partial class FilamentFogVolume : FogVolume
+namespace StellarEvolution.UniverseMap;
+
+public partial class FilamentFogVolume
 {
-	[Export] public int TextureSize { get; set; } = 128;
-	[Export] public int Octaves { get; set; } = 3;
-
-	[Export] public Vector3 VolumeSize { get; set; } = Vector3.One;
-
-	[Export] public float DefaultZoom { get; set; } = 1.0f;
-
-	[Export] public float LuminosityMultiplier { get; set; } = 1.0f;
-
-	[Export] public bool Desaturated { get; set; } = false;
-
-	[Export] public int MaxDisplayedLayer { get; set; } = 3;
-
-	[Export] public bool UpdateOnStart { get; set; } = true;
-
-	[Export] public bool AutoUpdate { get; set; } = false;
-
-	private UniverseMapState? _universeMapState;
-
-	private RenderingDevice? _rd;
-
-	private Rid _computeShader;
-	private Rid _pipeline;
-
-	private Rid _densityTexture;
-	private Rid _paramsBuffer;
-	private Rid _uniformSet;
-
-	private Texture3Drd? _texture3DRd;
-
-	private ShaderMaterial? _fogMaterial;
-
-	private bool _isInitialized = false;
-
-	public override void _Ready()
-	{
-		_universeMapState =
-			GetParent()
-				?.GetParent()
-				?.GetNodeOrNull<UniverseMapState>(
-                    "UniverseMapState"
-				);
-
-		if (_universeMapState == null)
-		{
-			GD.PushError(
-                "FilamentFogVolume: UniverseMapState not found."
-			);
-			return;
-		}
-
-		_universeMapState.UniverseOriginChanged += OnUniverseMapStateUniverseOriginChanged;
-		_universeMapState.UniverseLayerChanged += OnUniverseMapStateUniverseLayerChanged;
-
-
-		SetupFogVolume();
-		SetupFogMaterial();
-
-		_rd =
-			RenderingServer.GetRenderingDevice();
-
-		if (_rd == null)
-		{
-			GD.PushError(
-                "FilamentFogVolume: RenderingDevice unavailable."
-			);
-			return;
-		}
-
-		GD.Print(
-			"RenderingDevice: ",
-			_rd.GetDeviceName()
-		);
-
-		SetupComputeShader();
-
-		if (_isInitialized && UpdateOnStart)
-			UpdateDensityField();
-	}
-
-
-	public override void _Process(double delta)
-	{
-		if (
-			AutoUpdate &&
-			_isInitialized
-		)
-		{
-			UpdateDensityField();
-		}
-	}
-
-
-	public override void _ExitTree()
-	{
-		Cleanup();
-	}
-
-	private void SetupFogVolume()
-	{
-		Shape = Shape = RenderingServer.FogVolumeShape.Box;
-		Size = VolumeSize;
-	}
-
-	private void SetupFogMaterial()
-	{
-		Shader shader = new();
-
-		if (Desaturated)
-		{
-			shader.Code = """
-				shader_type fog;
-				uniform sampler3D volume_texture;
-				uniform float brightness = 1.0;
-
-				void fog() {
-					vec4 data = texture(volume_texture, UVW);
-
-					float density = data.a;
-
-					DENSITY = density;
-					EMISSION = data.rgb * density * brightness;
-				}
-			""";
-		}
-		else
-		{
-			shader.Code = """
-				shader_type fog;
-				uniform sampler3D volume_texture;
-				uniform float brightness = 1.0;
-
-				void fog() {
-				vec4 data = texture(volume_texture, UVW);
-				float density = data.a;
-				data.b *= 0.7;
-				data.g *= 0.9;
-
-				DENSITY = density;
-				EMISSION = data.rgb * density * brightness;
-				}
-				""";
-		}
-
-		_fogMaterial = new ShaderMaterial
-		{
-			Shader = shader
-		};
-
-		_fogMaterial.SetShaderParameter(
-			"brightness",
-			LuminosityMultiplier
-		);
-
-		Material = _fogMaterial;
-	}
-
-	private void SetupComputeShader()
+    	private void SetupComputeShader()
 	{
 		if (_rd == null)
 			return;
@@ -349,7 +194,7 @@ public partial class FilamentFogVolume : FogVolume
 		if (_rd == null)
 			return;
 
-		Godot.Collections.Array<RDUniform> uniforms = new();
+		Godot.Collections.Array<RDUniform> uniforms = [];
 
 		// Binding 0: image3D
 
@@ -468,73 +313,4 @@ public partial class FilamentFogVolume : FogVolume
 		);
 	}
 
-	private void OnUniverseMapStateUniverseOriginChanged()
-	{
-		UpdateDensityField();
-	}
-
-
-	private void OnUniverseMapStateUniverseLayerChanged()
-	{
-		if (_universeMapState == null)
-			return;
-
-		if (
-			_universeMapState.CoordLayers.Count
-			<= MaxDisplayedLayer
-		)
-		{
-			Visible = true;
-			UpdateDensityField();
-		}
-		else
-		{
-			Visible = false;
-		}
-	}
-
-	private void Cleanup()
-	{
-
-		if(_universeMapState != null)
-		{
-			_universeMapState.UniverseOriginChanged -= OnUniverseMapStateUniverseOriginChanged;
-			_universeMapState.UniverseLayerChanged -= OnUniverseMapStateUniverseLayerChanged;
-		}
-
-		if (_rd == null)
-			return;
-
-		if (_uniformSet.IsValid)
-			_rd.FreeRid(_uniformSet);
-
-		_uniformSet = new Rid();
-
-
-		if (_paramsBuffer.IsValid)
-			_rd.FreeRid(_paramsBuffer);
-
-		_paramsBuffer = new Rid();
-
-
-		if (_densityTexture.IsValid)
-			_rd.FreeRid(_densityTexture);
-
-		_densityTexture = new Rid();
-
-
-		if (_pipeline.IsValid)
-			_rd.FreeRid(_pipeline);
-
-		_pipeline = new Rid();
-
-
-		if (_computeShader.IsValid)
-			_rd.FreeRid(_computeShader);
-
-		_computeShader = new Rid();
-
-
-		_isInitialized = false;
-	}
 }

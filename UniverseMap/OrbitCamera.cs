@@ -1,5 +1,7 @@
 using Godot;
 
+namespace StellarEvolution.UniverseMap;
+
 public partial class OrbitCamera : Camera3D
 {
 	[Export] public float OrbitDistance { get; set; } = 1.5f;

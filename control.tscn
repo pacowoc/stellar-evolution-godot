@@ -1,6 +1,6 @@
 [gd_scene format=3 uid="uid://bbfsfr7300r5x"]
 
-[ext_resource type="Script" uid="uid://b3f4ch5s0h81o" path="res://UniverseMap/FilamentFogVolume.cs" id="1_kbped"]
+[ext_resource type="Script" uid="uid://bctt6kyq5i7rp" path="res://UniverseMap/FilamentFogVolume/FilamentFogVolume.cs" id="1_kbped"]
 [ext_resource type="Script" uid="uid://s1ww871uev2u" path="res://UniverseMap/OrbitCamera.cs" id="2_fj5cn"]
 [ext_resource type="Script" uid="uid://3yvq65th1vo" path="res://UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterMultiMesh.cs" id="3_kbped"]
 [ext_resource type="Script" uid="uid://dsfc1t3loi6c4" path="res://UniverseMap/UniverseMapState.cs" id="4_iy58a"]
@@ -50,7 +50,7 @@ size = Vector3(3, 3, 3)
 script = ExtResource("1_kbped")
 VolumeSize = Vector3(3, 3, 3)
 DefaultZoom = 9.0
-LuminosityMultiplier = 5.0
+LuminosityMultiplier = 4.0
 
 [node name="Camera3D" type="Camera3D" parent="SubViewportContainer/UniverseMap/WorldEnvironment" unique_id=1569338576]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1.1367912)

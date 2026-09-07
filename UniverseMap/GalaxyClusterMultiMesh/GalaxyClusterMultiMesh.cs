@@ -1,6 +1,8 @@
 using Godot;
 using System.Collections.Generic;
 
+namespace StellarEvolution.UniverseMap;
+
 public partial class GalaxyClusterMultiMesh : MultiMeshInstance3D
 {
     [ExportGroup("Region")]

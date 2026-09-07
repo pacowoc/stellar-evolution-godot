@@ -1,5 +1,6 @@
 using Godot;
-using System;
+
+namespace StellarEvolution.UniverseMap;
 
 public partial class UniverseMapGrid : MeshInstance3D
 {
