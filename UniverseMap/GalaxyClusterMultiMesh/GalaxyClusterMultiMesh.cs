@@ -9,7 +9,7 @@ public partial class GalaxyClusterMultiMesh : MultiMeshInstance3D
     [Export] public float RegionSize { get; set; } = 100.0f;
     [Export] public int CellsPerAxis { get; set; } = 27;
     [Export] public Vector3 VolumeSize { get; set; } = Vector3.One;
-    [Export] public float DefaultZoom { get; set; } = 1.0f;
+    [Export] public float DefaultZoom { get; set; } = 9.0f;
 
     [ExportGroup("Density Sampling")]
     [Export] public int Octaves { get; set; } = 3;
@@ -58,12 +58,14 @@ public partial class GalaxyClusterMultiMesh : MultiMeshInstance3D
         = new Color(0.479f, 0.864f, 1.0f);
 
     [ExportGroup("Picking")]
-    [Export] public int PickingMinLayer { get; set; } = 4;
+    [Export] public int PickingMinLayer { get; set; } = 3;
 
     [Export] public Color PickingHighlightColor { get; set; }
         = Colors.Red;
 
     [Export] public float PickingRadiusMultiplier { get; set; } = 1.0f;
+
+    [Export] public UniverseMapState _universeMapState = null!;
 
     // ============================================================
     // Constants
@@ -83,8 +85,6 @@ public partial class GalaxyClusterMultiMesh : MultiMeshInstance3D
     // References
     // ============================================================
 
-    protected UniverseMapState? _universeMapState;
-
     protected RenderingDevice? _rd;
 
     protected Rid _computeShader;
@@ -97,42 +97,24 @@ public partial class GalaxyClusterMultiMesh : MultiMeshInstance3D
     protected SphereMesh? _sphereMesh;
     protected ShaderMaterial? _clusterMaterial;
 
-    // ============================================================
-    // State
-    // ============================================================
-
-    protected readonly Dictionary<Vector3I, List<Cluster>>
-        _clusterChunks = new();
+    public readonly Dictionary<Vector3I, List<Cluster>>
+        ClusterChunks = [];
 
     protected Vector3I _activeChunkCoordinate = Vector3I.Zero;
 
     protected readonly List<InstanceClusterLookup>
-        _instanceClusterLookup = new();
+        _instanceClusterLookup = [];
 
     protected int _hoveredClusterIndex = -1;
 
     protected bool _isInitialized = false;
 
-    // ============================================================
-    // Lifecycle
-    // ============================================================
+    [Signal]
+	public delegate void ClusterRefreshEventHandler();
 
     public override void _Ready()
     {
         Visible = false;
-
-        _universeMapState =
-            GetParent()
-                ?.GetParent()
-                ?.GetNodeOrNull<UniverseMapState>("UniverseMapState");
-
-        if (_universeMapState == null)
-        {
-            GD.PushError(
-                "GalaxyClusterMultiMesh: UniverseMapState not found."
-            );
-            return;
-        }
 
         _universeMapState.UniverseOriginChanged +=
             OnUniverseMapStateUniverseOriginChanged;
@@ -314,11 +296,11 @@ public partial class GalaxyClusterMultiMesh : MultiMeshInstance3D
             GetRequiredChunkCoordinates(newCenter);
 
         HashSet<Vector3I> requiredSet =
-            new(required);
+            [.. required];
 
         foreach (Vector3I chunkCoordinate in required)
         {
-            if (_clusterChunks.ContainsKey(chunkCoordinate))
+            if (ClusterChunks.ContainsKey(chunkCoordinate))
                 continue;
 
             GD.Print(
@@ -326,17 +308,17 @@ public partial class GalaxyClusterMultiMesh : MultiMeshInstance3D
                 chunkCoordinate
             );
 
-            _clusterChunks[chunkCoordinate] =
+            ClusterChunks[chunkCoordinate] =
                 GenerateChunk(chunkCoordinate);
         }
 
         List<Vector3I> oldCoordinates =
-            new(_clusterChunks.Keys);
+            [.. ClusterChunks.Keys];
 
         foreach (Vector3I oldCoordinate in oldCoordinates)
         {
             if (!requiredSet.Contains(oldCoordinate))
-                _clusterChunks.Remove(oldCoordinate);
+                ClusterChunks.Remove(oldCoordinate);
         }
 
         _activeChunkCoordinate = newCenter;
@@ -345,7 +327,7 @@ public partial class GalaxyClusterMultiMesh : MultiMeshInstance3D
             "GalaxyClusterMultiMesh: active chunk = ",
             _activeChunkCoordinate,
             " | cached chunks = ",
-            _clusterChunks.Count
+            ClusterChunks.Count
         );
 
         Rebuild();
@@ -360,7 +342,7 @@ public partial class GalaxyClusterMultiMesh : MultiMeshInstance3D
             if (Multimesh != null)
                 Multimesh.InstanceCount = 0;
 
-            _clusterChunks.Clear();
+            ClusterChunks.Clear();
             _instanceClusterLookup.Clear();
 
             return;
@@ -381,7 +363,7 @@ public partial class GalaxyClusterMultiMesh : MultiMeshInstance3D
             if (Multimesh != null)
                 Multimesh.InstanceCount = 0;
 
-            _clusterChunks.Clear();
+            ClusterChunks.Clear();
             _instanceClusterLookup.Clear();
             _hoveredClusterIndex = -1;
 
@@ -402,6 +384,10 @@ public partial class GalaxyClusterMultiMesh : MultiMeshInstance3D
         UpdateClusterTransform();
 
         Visible = true;
+
+        List<Cluster> clusters = [];
+
+        EmitSignal(SignalName.ClusterRefresh);
     }
 
     protected void UpdateClusterTransform()
@@ -439,10 +425,6 @@ public partial class GalaxyClusterMultiMesh : MultiMeshInstance3D
 
         Refresh();
     }
-
-    // ============================================================
-    // Cleanup
-    // ============================================================
 
     protected void Cleanup()
     {
@@ -484,7 +466,7 @@ public partial class GalaxyClusterMultiMesh : MultiMeshInstance3D
         _pipeline = new Rid();
         _computeShader = new Rid();
 
-        _clusterChunks.Clear();
+        ClusterChunks.Clear();
         _instanceClusterLookup.Clear();
 
         _isInitialized = false;

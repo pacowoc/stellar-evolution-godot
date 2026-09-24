@@ -5,10 +5,6 @@ namespace StellarEvolution.UniverseMap;
 
 public partial class GalaxyClusterMultiMesh
 {
-    // ============================================================
-    // Picking
-    // ============================================================
-
     private void UpdateHover()
     {
         Camera3D? camera =
@@ -83,7 +79,7 @@ public partial class GalaxyClusterMultiMesh
                     instanceIndex
                 ];
 
-            if (!_clusterChunks.TryGetValue(
+            if (!ClusterChunks.TryGetValue(
                     lookup.Chunk,
                     out List<Cluster>? clusters))
             {
@@ -220,7 +216,7 @@ public partial class GalaxyClusterMultiMesh
         InstanceClusterLookup lookup =
             _instanceClusterLookup[index];
 
-        if (!_clusterChunks.TryGetValue(
+        if (!ClusterChunks.TryGetValue(
                 lookup.Chunk,
                 out List<Cluster>? clusters))
         {
@@ -248,10 +244,6 @@ public partial class GalaxyClusterMultiMesh
         );
     }
 
-    // ============================================================
-    // Reporting
-    // ============================================================
-
     private void ReportCluster(
         int instanceIndex)
     {
@@ -269,7 +261,7 @@ public partial class GalaxyClusterMultiMesh
                 instanceIndex
             ];
 
-        if (!_clusterChunks.TryGetValue(
+        if (!ClusterChunks.TryGetValue(
                 lookup.Chunk,
                 out List<Cluster>? clusters))
         {
@@ -352,7 +344,7 @@ public partial class GalaxyClusterMultiMesh
 
         if (
             @event is InputEventMouseButton mouseButton &&
-            mouseButton.ButtonIndex == MouseButton.Left &&
+            mouseButton.ButtonIndex == MouseButton.Right &&
             mouseButton.Pressed &&
             _hoveredClusterIndex != -1
         )

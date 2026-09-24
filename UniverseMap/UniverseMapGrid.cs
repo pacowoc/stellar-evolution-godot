@@ -10,7 +10,9 @@ public partial class UniverseMapGrid : MeshInstance3D
 	[Export] public Color LineColor { get; set; } = new Color(0.4f, 0.4f, 0.4f, 0.05f);
 	[Export] public MeshInstance3D? Highlight { get; set; }
 
-	private UniverseMapState? _universeMapState;
+	[Export] public UniverseMapState _universeMapState = null!;
+	[Export] private Control _viewportControl = null!;
+
 	private Vector3I? _currentCell;
 
 
@@ -26,10 +28,10 @@ public partial class UniverseMapGrid : MeshInstance3D
 		UpdateHighlight();
 	}
 
-	public override void _Input(InputEvent @event)
+	public override void _UnhandledInput(InputEvent @event)
 	{
-		if (_universeMapState == null)
-			return;
+		if (_universeMapState == null) return;
+		if (!_viewportControl.HasFocus()) return;
 
 		if (@event is InputEventMouseButton mouseButton)
 		{
@@ -81,7 +83,7 @@ public partial class UniverseMapGrid : MeshInstance3D
 
 		if (
 			hit == null ||
-			_universeMapState.CoordLayers.Count >=
+			_universeMapState.CoordLayers.Count >
 			_universeMapState.MaximumLayer
 		)
 		{
@@ -118,12 +120,12 @@ public partial class UniverseMapGrid : MeshInstance3D
 
 		Plane[] planes =
 		{
-			new Plane(Vector3.Up, start),
-			new Plane(Vector3.Down, -end),
-			new Plane(Vector3.Right, start),
-			new Plane(Vector3.Left, -end),
-			new Plane(Vector3.Forward, start),
-			new Plane(Vector3.Back, -end)
+			new(Vector3.Up, start),
+			new(Vector3.Down, -end),
+			new(Vector3.Right, start),
+			new(Vector3.Left, -end),
+			new(Vector3.Forward, start),
+			new(Vector3.Back, -end)
 		};
 
 		foreach (Plane plane in planes)
@@ -171,7 +173,7 @@ public partial class UniverseMapGrid : MeshInstance3D
 
 		Vector3 local = worldPos - new Vector3(start, start, start);
 
-		Vector3I gridCell = new Vector3I(
+		Vector3I gridCell = new(
 			Mathf.FloorToInt(local.X / CellSize),
 			Mathf.FloorToInt(local.Y / CellSize),
 			Mathf.FloorToInt(local.Z / CellSize)
@@ -219,7 +221,7 @@ public partial class UniverseMapGrid : MeshInstance3D
 
 	private void GenerateGrid()
 	{
-		SurfaceTool surfaceTool = new SurfaceTool();
+		SurfaceTool surfaceTool = new();
 
 		surfaceTool.Begin(Mesh.PrimitiveType.Lines);
 		surfaceTool.SetColor(LineColor);

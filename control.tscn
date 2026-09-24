@@ -1,5 +1,6 @@
 [gd_scene format=3 uid="uid://bbfsfr7300r5x"]
 
+[ext_resource type="Script" uid="uid://crsa7bokiue0u" path="res://UI/CelestialObjTree.cs" id="1_fj5cn"]
 [ext_resource type="Script" uid="uid://bctt6kyq5i7rp" path="res://UniverseMap/FilamentFogVolume/FilamentFogVolume.cs" id="1_kbped"]
 [ext_resource type="Script" uid="uid://s1ww871uev2u" path="res://UniverseMap/OrbitCamera.cs" id="2_fj5cn"]
 [ext_resource type="Script" uid="uid://3yvq65th1vo" path="res://UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterMultiMesh.cs" id="3_kbped"]
@@ -24,52 +25,73 @@ albedo_color = Color(5.0055983e-06, 0.9878461, 0.84611475, 1)
 [sub_resource type="BoxMesh" id="BoxMesh_kbped"]
 material = SubResource("StandardMaterial3D_ee4bf")
 
-[node name="Primary" type="Control" unique_id=316543342]
+[node name="UI" type="Control" unique_id=329271860]
 layout_mode = 3
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-layout_direction = 1
 
-[node name="SubViewportContainer" type="SubViewportContainer" parent="." unique_id=1377612309]
-layout_mode = 0
-offset_right = 512.0
-offset_bottom = 512.0
+[node name="HSplitContainer" type="HSplitContainer" parent="." unique_id=590311802]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
 
-[node name="UniverseMap" type="SubViewport" parent="SubViewportContainer" unique_id=612093476]
+[node name="Tree" type="Tree" parent="HSplitContainer" unique_id=2019607270 node_paths=PackedStringArray("_clusterSource")]
+layout_mode = 2
+allow_rmb_select = true
+auto_tooltip = false
+script = ExtResource("1_fj5cn")
+_clusterSource = NodePath("../SubViewportContainer/UniverseMap/WorldEnvironment/Clusters")
+
+[node name="SubViewportContainer" type="SubViewportContainer" parent="HSplitContainer" unique_id=1377612309]
+layout_mode = 2
+focus_mode = 2
+stretch = true
+
+[node name="UniverseMap" type="SubViewport" parent="HSplitContainer/SubViewportContainer" unique_id=612093476]
 handle_input_locally = false
+size = Vector2i(1124, 648)
+render_target_clear_mode = 1
 render_target_update_mode = 4
 
-[node name="WorldEnvironment" type="WorldEnvironment" parent="SubViewportContainer/UniverseMap" unique_id=4819432]
+[node name="WorldEnvironment" type="WorldEnvironment" parent="HSplitContainer/SubViewportContainer/UniverseMap" unique_id=4819432]
 environment = SubResource("Environment_qtu10")
 
-[node name="Filament" type="FogVolume" parent="SubViewportContainer/UniverseMap/WorldEnvironment" unique_id=1624634351]
+[node name="Filament" type="FogVolume" parent="HSplitContainer/SubViewportContainer/UniverseMap/WorldEnvironment" unique_id=1624634351 node_paths=PackedStringArray("_universeMapState")]
 size = Vector3(3, 3, 3)
 script = ExtResource("1_kbped")
 VolumeSize = Vector3(3, 3, 3)
-DefaultZoom = 9.0
-LuminosityMultiplier = 4.0
+LuminosityMultiplier = 10.0
+_universeMapState = NodePath("../../UniverseMapState")
 
-[node name="Camera3D" type="Camera3D" parent="SubViewportContainer/UniverseMap/WorldEnvironment" unique_id=1569338576]
+[node name="Camera3D" type="Camera3D" parent="HSplitContainer/SubViewportContainer/UniverseMap/WorldEnvironment" unique_id=1569338576 node_paths=PackedStringArray("_viewportControl")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1.1367912)
+current = true
 script = ExtResource("2_fj5cn")
 OrbitDistance = 4.0
+_viewportControl = NodePath("../../..")
 
-[node name="Clusters" type="MultiMeshInstance3D" parent="SubViewportContainer/UniverseMap/WorldEnvironment" unique_id=480448344]
+[node name="Clusters" type="MultiMeshInstance3D" parent="HSplitContainer/SubViewportContainer/UniverseMap/WorldEnvironment" unique_id=480448344 node_paths=PackedStringArray("_universeMapState")]
 script = ExtResource("3_kbped")
-DefaultZoom = 9.0
+AlignmentStrength = 0.5
+_universeMapState = NodePath("../../UniverseMapState")
 
-[node name="UniverseMapState" type="Node" parent="SubViewportContainer/UniverseMap" unique_id=1676047955]
+[node name="UniverseMapState" type="Node" parent="HSplitContainer/SubViewportContainer/UniverseMap" unique_id=1676047955]
 script = ExtResource("4_iy58a")
 
-[node name="Grid" type="MeshInstance3D" parent="SubViewportContainer/UniverseMap" unique_id=774626641 node_paths=PackedStringArray("Highlight")]
+[node name="Grid" type="MeshInstance3D" parent="HSplitContainer/SubViewportContainer/UniverseMap" unique_id=774626641 node_paths=PackedStringArray("Highlight", "_universeMapState", "_viewportControl")]
 mesh = SubResource("PlaceholderMesh_au3rs")
 script = ExtResource("5_6a6wx")
 Highlight = NodePath("CellHighlight")
+_universeMapState = NodePath("../UniverseMapState")
+_viewportControl = NodePath("../..")
 
-[node name="CellHighlight" type="MeshInstance3D" parent="SubViewportContainer/UniverseMap/Grid" unique_id=991813028]
+[node name="CellHighlight" type="MeshInstance3D" parent="HSplitContainer/SubViewportContainer/UniverseMap/Grid" unique_id=991813028]
 visible = false
 transparency = 0.99
 cast_shadow = 0

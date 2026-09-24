@@ -7,6 +7,8 @@ public partial class OrbitCamera : Camera3D
 	[Export] public float OrbitDistance { get; set; } = 1.5f;
 	[Export] public float RotationSpeed { get; set; } = 1.5f;
 
+	[Export] private Control _viewportControl = null!;
+
 	private float _yaw = 0.0f;
 	private float _pitch = 0.0f;
 
@@ -19,6 +21,8 @@ public partial class OrbitCamera : Camera3D
 
 	public override void _Process(double delta)
 	{
+		if(!_viewportControl.HasFocus()) return;
+
 		Vector2 rotationInput = Vector2.Zero;
 
 		if (Input.IsKeyPressed(Key.A))
@@ -55,27 +59,19 @@ public partial class OrbitCamera : Camera3D
 	}
 
 
-	public override void _Input(InputEvent @event)
+	public override void _UnhandledInput(InputEvent @event)
 	{
-		if (@event is not InputEventMouseButton mouseEvent)
-			return;
-
-		if (
-			mouseEvent.ButtonIndex ==
-			MouseButton.WheelUp
-		)
+		if (@event is InputEventMouseButton mouseEvent)
 		{
-			OrbitDistance -= 0.1f;
-
-			if (OrbitDistance < 0.1f)
-				OrbitDistance = 0.1f;
-		}
-		else if (
-			mouseEvent.ButtonIndex ==
-			MouseButton.WheelDown
-		)
-		{
-			OrbitDistance += 0.1f;
+			if ( mouseEvent.ButtonIndex == MouseButton.WheelUp )
+			{
+				OrbitDistance -= 0.1f;
+				if (OrbitDistance < 0.1f) OrbitDistance = 0.1f;
+			}
+			else if ( mouseEvent.ButtonIndex == MouseButton.WheelDown )
+			{
+				OrbitDistance += 0.1f;
+			}
 		}
 	}
 

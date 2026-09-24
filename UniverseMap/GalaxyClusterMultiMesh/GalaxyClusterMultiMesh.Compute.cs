@@ -6,10 +6,6 @@ namespace StellarEvolution.UniverseMap;
 
 public partial class GalaxyClusterMultiMesh
 {
-    // ============================================================
-    // Compute shader
-    // ============================================================
-
     private void SetupComputeShader()
     {
         if (_rd == null)
@@ -369,7 +365,7 @@ public partial class GalaxyClusterMultiMesh
             _clusterBuffer,
             0,
             clusterCount *
-            (uint)ClusterGpuStride
+            ClusterGpuStride
         );
     }
 
@@ -381,7 +377,7 @@ public partial class GalaxyClusterMultiMesh
             chunkCoordinate
         );
 
-        List<Cluster> result = new();
+        List<Cluster> result = [];
 
         byte[] data =
             GenerateChunkGpu(

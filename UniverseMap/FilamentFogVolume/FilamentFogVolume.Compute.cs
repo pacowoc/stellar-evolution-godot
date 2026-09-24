@@ -6,7 +6,7 @@ namespace StellarEvolution.UniverseMap;
 
 public partial class FilamentFogVolume
 {
-    	private void SetupComputeShader()
+    private void SetupComputeShader()
 	{
 		if (_rd == null)
 			return;
@@ -24,8 +24,7 @@ public partial class FilamentFogVolume
 			return;
 		}
 
-		RDShaderSpirV? shaderSpirv =
-			shaderFile.GetSpirV();
+		RDShaderSpirV? shaderSpirv = shaderFile.GetSpirV();
 
 		if (shaderSpirv == null)
 		{

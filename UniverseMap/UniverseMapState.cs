@@ -5,14 +5,13 @@ namespace StellarEvolution.UniverseMap;
 public partial class UniverseMapState : Node
 {
 	[Export]
-	public Godot.Collections.Array<Vector3I> CoordLayers { get; set; }
-		= [Vector3I.Zero];
+	public Godot.Collections.Array<Vector3I> CoordLayers { get; set; } = [Vector3I.Zero];
 
 	[Export]
 	public int UniverseSeed { get; set; } = 42;
 
 	[Export]
-	public int MaximumLayer { get; set; } = 4;
+	public int MaximumLayer { get; set; } = 3;
 
 
 	[Signal]
@@ -24,9 +23,9 @@ public partial class UniverseMapState : Node
 
 	public void SetOrigin(Vector3I origin)
 	{
-		if (CoordLayers.Count >= MaximumLayer)
+		if (CoordLayers.Count > MaximumLayer)
 			return;
-
+ 
 		CoordLayers[^1] = origin;
 
 		RenormalizeCoordLayers();

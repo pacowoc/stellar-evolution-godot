@@ -5,10 +5,6 @@ namespace StellarEvolution.UniverseMap;
 
 public partial class GalaxyClusterMultiMesh
 {
-    // ============================================================
-    // Mesh
-    // ============================================================
-
     private void SetupMesh()
     {
         _sphereMesh = new SphereMesh
@@ -107,7 +103,7 @@ public partial class GalaxyClusterMultiMesh
 
         foreach (
             List<Cluster> clusters
-            in _clusterChunks.Values)
+            in ClusterChunks.Values)
         {
             totalCount += clusters.Count;
         }
@@ -122,7 +118,7 @@ public partial class GalaxyClusterMultiMesh
 
         foreach (
             KeyValuePair<Vector3I, List<Cluster>> pair
-            in _clusterChunks)
+            in ClusterChunks)
         {
             Vector3I chunkCoordinate =
                 pair.Key;

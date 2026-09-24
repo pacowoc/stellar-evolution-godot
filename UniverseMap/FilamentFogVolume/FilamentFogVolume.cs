@@ -9,7 +9,7 @@ public partial class FilamentFogVolume : FogVolume
 
 	[Export] public Vector3 VolumeSize { get; set; } = Vector3.One;
 
-	[Export] public float DefaultZoom { get; set; } = 1.0f;
+	[Export] public float DefaultZoom { get; set; } = 9.0f;
 
 	[Export] public float LuminosityMultiplier { get; set; } = 1.0f;
 
@@ -21,7 +21,7 @@ public partial class FilamentFogVolume : FogVolume
 
 	[Export] public bool AutoUpdate { get; set; } = false;
 
-	private UniverseMapState? _universeMapState;
+	[Export] private UniverseMapState _universeMapState = null!;
 
 	private RenderingDevice? _rd;
 
@@ -39,23 +39,8 @@ public partial class FilamentFogVolume : FogVolume
 	private bool _isInitialized = false;
 
 	public override void _Ready()
-	{
-		_universeMapState =
-			GetParent()
-				?.GetParent()
-				?.GetNodeOrNull<UniverseMapState>(
-                    "UniverseMapState"
-				);
-
-		if (_universeMapState == null)
-		{
-			GD.PushError(
-                "FilamentFogVolume: UniverseMapState not found."
-			);
-			return;
-		}
-
-		_universeMapState.UniverseOriginChanged += OnUniverseMapStateUniverseOriginChanged;
+    {
+        _universeMapState.UniverseOriginChanged += OnUniverseMapStateUniverseOriginChanged;
 		_universeMapState.UniverseLayerChanged += OnUniverseMapStateUniverseLayerChanged;
 
 
@@ -113,10 +98,7 @@ public partial class FilamentFogVolume : FogVolume
 		if (_universeMapState == null)
 			return;
 
-		if (
-			_universeMapState.CoordLayers.Count
-			<= MaxDisplayedLayer
-		)
+		if ( _universeMapState.CoordLayers.Count <= MaxDisplayedLayer )
 		{
 			Visible = true;
 			UpdateDensityField();
@@ -139,35 +121,20 @@ public partial class FilamentFogVolume : FogVolume
 		if (_rd == null)
 			return;
 
-		if (_uniformSet.IsValid)
-			_rd.FreeRid(_uniformSet);
-
+		_rd.FreeRid(_uniformSet);
 		_uniformSet = new Rid();
 
-
-		if (_paramsBuffer.IsValid)
-			_rd.FreeRid(_paramsBuffer);
-
+		_rd.FreeRid(_paramsBuffer);
 		_paramsBuffer = new Rid();
 
-
-		if (_densityTexture.IsValid)
-			_rd.FreeRid(_densityTexture);
-
+		_rd.FreeRid(_densityTexture);
 		_densityTexture = new Rid();
 
-
-		if (_pipeline.IsValid)
-			_rd.FreeRid(_pipeline);
-
+		_rd.FreeRid(_pipeline);
 		_pipeline = new Rid();
 
-
-		if (_computeShader.IsValid)
-			_rd.FreeRid(_computeShader);
-
+		_rd.FreeRid(_computeShader);
 		_computeShader = new Rid();
-
 
 		_isInitialized = false;
 	}
