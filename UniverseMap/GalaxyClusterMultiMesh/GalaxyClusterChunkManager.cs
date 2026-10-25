@@ -1,0 +1,425 @@
+using System;
+using System.Collections.Generic;
+using Godot;
+
+namespace StellarEvolution.UniverseMap.GalaxyClusterMultiMesh;
+
+/// <summary>
+/// Manages chunk generation, active chunk lifecycle, MultiMesh rendering, and cluster picking
+/// across universe coordinates. Strictly generates and streams chunks according to the current
+/// location of the camera in 3D space.
+/// </summary>
+public partial class GalaxyClusterChunkManager : Node3D
+{
+    [Export] public int SpawnDistance { get; set; } = 5;
+    [Export] public int DespawnDistance { get; set; } = 6;
+
+    /// <summary>
+    /// Backwards compatibility alias for SpawnDistance.
+    /// </summary>
+    [Export]
+    public int RenderDistance
+    {
+        get => SpawnDistance;
+        set => SpawnDistance = value;
+    }
+
+    [Export] public Vector3I CenterChunk { get; set; } = Vector3I.Zero;
+    [Export] public float ChunkSize { get; set; } = 1.0f;
+    [Export] public float RegionSize { get; set; } = 100.0f;
+    [Export] public long Seed { get; set; } = 42;
+
+    [Export] public bool AutoRefreshOnCenterChange { get; set; } = true;
+    [Export] public bool EnablePicking { get; set; } = true;
+    [Export] public float PickingRadiusMultiplier { get; set; } = 1.0f;
+    [Export] public int MaxPickingRadiusChunks { get; set; } = 3;
+    [Export] public float DistanceFadeStrength { get; set; } = 1.0f;
+    [Export] public Camera3D? TargetCamera { get; set; }
+
+    [Signal] public delegate void ChunksRefreshedEventHandler();
+    [Signal] public delegate void ClusterHoveredEventHandler(GalaxyCluster cluster);
+    [Signal] public delegate void ClusterUnhoveredEventHandler();
+    [Signal] public delegate void ClusterSelectedEventHandler(GalaxyCluster cluster);
+
+    public static readonly StringName SignalChunksRefreshed = "ChunksRefreshed";
+    public static readonly StringName SignalClusterHovered = "ClusterHovered";
+    public static readonly StringName SignalClusterUnhovered = "ClusterUnhovered";
+    public static readonly StringName SignalClusterSelected = "ClusterSelected";
+
+    protected GalaxyClusterChunkFactory? _factory;
+    protected readonly Dictionary<Vector3I, GalaxyClusterChunk> _activeChunks = [];
+
+    protected GalaxyClusterChunk? _hoveredChunk;
+    protected int _hoveredClusterIndex = -1;
+
+    public IReadOnlyDictionary<Vector3I, GalaxyClusterChunk> ActiveChunks => _activeChunks;
+    public GalaxyClusterChunkFactory? Factory => _factory;
+
+    public override void _Ready()
+    {
+        InitializeFactory();
+
+        if (Seed == 42 && UniverseMapState.UniverseSeed != 42)
+        {
+            Seed = UniverseMapState.UniverseSeed;
+        }
+
+        // Auto-detect camera if not explicitly assigned
+        if (TargetCamera == null || !IsInstanceValid(TargetCamera))
+        {
+            TargetCamera = GetViewport()?.GetCamera3D();
+        }
+
+        // Initialize center chunk based strictly on the current camera location
+        CenterChunk = GetCurrentCameraChunk();
+
+        Refresh();
+    }
+
+    private void InitializeFactory()
+    {
+        _factory = GetNodeOrNull<GalaxyClusterChunkFactory>("Factory");
+        if (_factory == null)
+        {
+            _factory = new GalaxyClusterChunkFactory
+            {
+                Name = "Factory"
+            };
+            AddChild(_factory);
+        }
+
+        _factory.EnsureInitialized();
+    }
+
+    public override void _Process(double delta)
+    {
+        // Auto-detect camera if not assigned or became invalid
+        if (TargetCamera == null || !IsInstanceValid(TargetCamera))
+        {
+            TargetCamera = GetViewport()?.GetCamera3D();
+        }
+
+        // Generate chunks strictly according to the current location of the camera
+        if (TargetCamera != null && IsInstanceValid(TargetCamera))
+        {
+            Vector3I cameraChunk = GetCurrentCameraChunk();
+            SetCenterChunk(cameraChunk);
+        }
+
+        if (EnablePicking)
+        {
+            UpdateHover();
+        }
+    }
+
+    /// <summary>
+    /// Gets the chunk coordinate containing the current location of the camera.
+    /// </summary>
+    public Vector3I GetCurrentCameraChunk()
+    {
+        if (TargetCamera == null || !IsInstanceValid(TargetCamera))
+            return CenterChunk;
+
+        Vector3 cameraLocalPos = ToLocal(TargetCamera.GlobalPosition);
+        return WorldToChunkCoord(cameraLocalPos, ChunkSize);
+    }
+
+    /// <summary>
+    /// Converts a local/world 3D position into chunk integer coordinates with exact half-chunk boundaries.
+    /// </summary>
+    public static Vector3I WorldToChunkCoord(Vector3 worldPos, float chunkSize = 1.0f)
+    {
+        float invSize = 1.0f / Mathf.Max(chunkSize, 0.0001f);
+        return new Vector3I(
+            Mathf.FloorToInt(worldPos.X * invSize + 0.5f),
+            Mathf.FloorToInt(worldPos.Y * invSize + 0.5f),
+            Mathf.FloorToInt(worldPos.Z * invSize + 0.5f)
+        );
+    }
+
+    public override void _UnhandledInput(InputEvent @event)
+    {
+        if (!EnablePicking)
+            return;
+
+        if (@event is InputEventMouseButton mouseButton &&
+            mouseButton.ButtonIndex == MouseButton.Right &&
+            mouseButton.Pressed &&
+            _hoveredChunk != null &&
+            _hoveredClusterIndex >= 0 &&
+            _hoveredClusterIndex < _hoveredChunk.Clusters.Count)
+        {
+            GalaxyCluster cluster = _hoveredChunk.Clusters[_hoveredClusterIndex];
+            ReportCluster(cluster, _hoveredChunk, _hoveredClusterIndex);
+            EmitSignal(SignalClusterSelected, cluster);
+        }
+    }
+
+    /// <summary>
+    /// Computes the spherical list of chunk coordinates required around a given center.
+    /// </summary>
+    public static List<Vector3I> GetRequiredChunkList(Vector3I center, int renderDistance)
+    {
+        List<Vector3I> result = [];
+        int radiusSq = renderDistance * renderDistance;
+
+        for (int x = -renderDistance; x <= renderDistance; x++)
+        {
+            for (int y = -renderDistance; y <= renderDistance; y++)
+            {
+                for (int z = -renderDistance; z <= renderDistance; z++)
+                {
+                    if (x * x + y * y + z * z <= radiusSq)
+                    {
+                        result.Add(center + new Vector3I(x, y, z));
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Updates the center chunk and refreshes loaded chunks if the camera crossed into a new chunk.
+    /// </summary>
+    public void SetCenterChunk(Vector3I newCenter)
+    {
+        if (CenterChunk == newCenter)
+            return;
+
+        CenterChunk = newCenter;
+
+        if (AutoRefreshOnCenterChange)
+        {
+            Refresh();
+        }
+    }
+
+    /// <summary>
+    /// Refreshes all active chunks around the current CenterChunk using SpawnDistance and DespawnDistance.
+    /// </summary>
+    public void Refresh()
+    {
+        Refresh(CenterChunk, SpawnDistance, DespawnDistance, Seed);
+    }
+
+    /// <summary>
+    /// Refreshes active chunks with desynced spawn and despawn distances (hysteresis).
+    /// Chunks beyond despawnDistance are removed; chunks within spawnDistance are spawned.
+    /// </summary>
+    public void Refresh(Vector3I center, int spawnDistance, int despawnDistance, long seed)
+    {
+        CenterChunk = center;
+        SpawnDistance = spawnDistance;
+        DespawnDistance = Mathf.Max(despawnDistance, spawnDistance);
+        Seed = seed;
+
+        if (_factory == null)
+        {
+            InitializeFactory();
+        }
+
+        // Despawn chunks whose distance from center exceeds despawnDistance
+        int despawnRadiusSq = DespawnDistance * DespawnDistance;
+        List<Vector3I> toRemove = [];
+
+        foreach (Vector3I coord in _activeChunks.Keys)
+        {
+            Vector3I diff = coord - center;
+            int distSq = diff.X * diff.X + diff.Y * diff.Y + diff.Z * diff.Z;
+            if (distSq > despawnRadiusSq)
+            {
+                toRemove.Add(coord);
+            }
+        }
+
+        foreach (Vector3I coord in toRemove)
+        {
+            DespawnChunk(coord);
+        }
+
+        // Spawn chunks that are within spawnDistance and not yet active
+        int spawnRadiusSq = SpawnDistance * SpawnDistance;
+        for (int x = -SpawnDistance; x <= SpawnDistance; x++)
+        {
+            for (int y = -SpawnDistance; y <= SpawnDistance; y++)
+            {
+                for (int z = -SpawnDistance; z <= SpawnDistance; z++)
+                {
+                    if (x * x + y * y + z * z <= spawnRadiusSq)
+                    {
+                        Vector3I coord = center + new Vector3I(x, y, z);
+                        if (!_activeChunks.ContainsKey(coord))
+                        {
+                            SpawnChunk(coord, seed);
+                        }
+                    }
+                }
+            }
+        }
+
+        EmitSignal(SignalChunksRefreshed);
+    }
+
+    /// <summary>
+    /// Overload for backwards compatibility.
+    /// </summary>
+    public void Refresh(Vector3I center, int renderDistance, long seed)
+    {
+        Refresh(center, renderDistance, Mathf.Max(renderDistance + 1, DespawnDistance), seed);
+    }
+
+    /// <summary>
+    /// Instantiates and activates a single chunk at the specified coordinate.
+    /// </summary>
+    public GalaxyClusterChunk? SpawnChunk(Vector3I chunkCoord, long seed)
+    {
+        if (_activeChunks.TryGetValue(chunkCoord, out GalaxyClusterChunk? existingChunk))
+            return existingChunk;
+
+        if (_factory == null)
+            InitializeFactory();
+
+        if (_factory == null || !_factory.EnsureInitialized())
+        {
+            GD.PushError("GalaxyClusterChunkManager: Factory could not be initialized.");
+            return null;
+        }
+
+        GalaxyClusterChunk chunk = new(
+            _factory,
+            chunkCoord,
+            seed,
+            ChunkSize,
+            RegionSize,
+            DespawnDistance * ChunkSize,
+            DistanceFadeStrength)
+        {
+            Name = $"Chunk_{chunkCoord.X}_{chunkCoord.Y}_{chunkCoord.Z}"
+        };
+
+        chunk.Position = (Vector3)chunkCoord * ChunkSize;
+        AddChild(chunk);
+        _activeChunks[chunkCoord] = chunk;
+
+        return chunk;
+    }
+
+    /// <summary>
+    /// Unloads and frees a chunk at the specified coordinate.
+    /// </summary>
+    public bool DespawnChunk(Vector3I chunkCoord)
+    {
+        if (!_activeChunks.Remove(chunkCoord, out GalaxyClusterChunk? chunk))
+            return false;
+
+        if (_hoveredChunk == chunk)
+        {
+            _hoveredChunk = null;
+            _hoveredClusterIndex = -1;
+            EmitSignal(SignalClusterUnhovered);
+        }
+
+        if (IsInstanceValid(chunk))
+        {
+            RemoveChild(chunk);
+            chunk.QueueFree();
+        }
+
+        return true;
+    }
+
+    public List<GalaxyClusterChunk> GetActiveChunks()
+    {
+        return [.. _activeChunks.Values];
+    }
+
+    public GalaxyClusterChunk? GetChunk(Vector3I chunkCoord)
+    {
+        return _activeChunks.GetValueOrDefault(chunkCoord);
+    }
+
+    /// <summary>
+    /// Performs ray casting from the current camera to detect hovering over clusters in any active chunk.
+    /// </summary>
+    protected void UpdateHover()
+    {
+        Viewport? viewport = GetViewport();
+        if (viewport == null)
+            return;
+
+        Camera3D? camera = viewport.GetCamera3D();
+        if (camera == null)
+            return;
+
+        Vector2 mouse = viewport.GetMousePosition();
+        Vector3 rayOrigin = camera.ProjectRayOrigin(mouse);
+        Vector3 rayDirection = camera.ProjectRayNormal(mouse);
+
+        GalaxyClusterChunk? nearestChunk = null;
+        int nearestIndex = -1;
+        float nearestDistance = float.PositiveInfinity;
+
+        Vector3I cameraChunk = GetCurrentCameraChunk();
+        int maxPickingDistSq = MaxPickingRadiusChunks * MaxPickingRadiusChunks;
+        float maxWorldPickDist = (MaxPickingRadiusChunks + 0.5f) * ChunkSize;
+
+        foreach (GalaxyClusterChunk chunk in _activeChunks.Values)
+        {
+            if (!IsInstanceValid(chunk))
+                continue;
+
+            // Limit picking to within 3 chunks in radius from camera
+            Vector3I diff = chunk.Location - cameraChunk;
+            if (diff.X * diff.X + diff.Y * diff.Y + diff.Z * diff.Z > maxPickingDistSq)
+                continue;
+
+            var hit = chunk.FindNearestCluster(rayOrigin, rayDirection, PickingRadiusMultiplier, maxWorldPickDist);
+            if (hit.HasValue && hit.Value.Distance < nearestDistance)
+            {
+                nearestDistance = hit.Value.Distance;
+                nearestChunk = chunk;
+                nearestIndex = hit.Value.InstanceIndex;
+            }
+        }
+
+        if (nearestChunk == _hoveredChunk && nearestIndex == _hoveredClusterIndex)
+            return;
+
+        if (_hoveredChunk != null && IsInstanceValid(_hoveredChunk) && _hoveredClusterIndex != -1)
+        {
+            _hoveredChunk.SetClusterHovered(_hoveredClusterIndex, false);
+        }
+
+        _hoveredChunk = nearestChunk;
+        _hoveredClusterIndex = nearestIndex;
+
+        if (_hoveredChunk != null && _hoveredClusterIndex != -1)
+        {
+            _hoveredChunk.SetClusterHovered(_hoveredClusterIndex, true);
+            GalaxyCluster cluster = _hoveredChunk.Clusters[_hoveredClusterIndex];
+            EmitSignal(SignalClusterHovered, cluster);
+        }
+        else
+        {
+            EmitSignal(SignalClusterUnhovered);
+        }
+    }
+
+    protected void ReportCluster(GalaxyCluster cluster, GalaxyClusterChunk chunk, int instanceIndex)
+    {
+        GD.Print("========================================");
+        GD.Print("Galaxy Cluster Selected: ", cluster.Name);
+        GD.Print("========================================");
+        GD.Print("MultiMesh Instance: ", instanceIndex);
+        GD.Print("Chunk Coordinate: ", cluster.Chunk);
+        GD.Print("Cell Location: ", cluster.Location);
+        GD.Print("Local Position: ", cluster.Position);
+        GD.Print("World Position: ", cluster.GetWorldPosition(ChunkSize));
+        GD.Print("Radius: ", cluster.Radius);
+        GD.Print("Elongation: ", cluster.Elongation);
+        GD.Print("Orientation: ", cluster.Orientation);
+        GD.Print("========================================");
+    }
+}

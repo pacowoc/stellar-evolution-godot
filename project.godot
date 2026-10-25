@@ -12,6 +12,7 @@ config_version=5
 
 config/name="Stellar Evolution"
 config/version="0.0.1"
+config/tags=PackedStringArray("gui")
 run/main_scene="uid://bbfsfr7300r5x"
 config/features=PackedStringArray("4.7", "C#", "Mobile")
 run/max_fps=60
