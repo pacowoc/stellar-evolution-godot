@@ -1,7 +1,6 @@
 {
     "godotTools.editorPath.godot4": "c:\\Users\\pacow\\Documents\\Godot_v4.6-stable_win64.exe",
     "files.exclude": {
-        "**/*.uid": true,
         "**/*.glsl.import": true
     }
 }

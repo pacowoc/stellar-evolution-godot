@@ -8,10 +8,7 @@ namespace StellarEvolution.UniverseMap;
 /// </summary>
 public partial class OrbitCamera : Camera3D
 {
-    [ExportGroup("Orbit")]
-    [Export] public float OrbitDistance { get; set; } = 4.0f;
-    [Export] public float MinOrbitDistance { get; set; } = 0.1f;
-    [Export] public float MaxOrbitDistance { get; set; } = 100.0f;
+    [ExportGroup("Rotation")]
     [Export] public float RotationSpeed { get; set; } = 2.0f;
     [Export] public float MouseSensitivity { get; set; } = 0.005f;
 
@@ -24,18 +21,14 @@ public partial class OrbitCamera : Camera3D
     [ExportGroup("References")]
     [Export] private Control? _viewportControl;
 
-    private float _yaw = 0.0f;
-    private float _pitch = 0.0f;
-
     private bool _isMiddleMouseDown = false;
-    private bool _isRightMouseDown = false;
-    private Vector2 _rightMouseDownPos = Vector2.Zero;
+    private bool _isLeftMouseDown = false;
+    private Vector2 _mouseDownPos = Vector2.Zero;
     private const float DragThreshold = 5.0f;
 
     public override void _Ready()
     {
         _viewportControl?.GrabFocus();
-        UpdateCamera();
     }
 
     public override void _Process(double delta)
@@ -79,15 +72,7 @@ public partial class OrbitCamera : Camera3D
 
         if (moveInput.LengthSquared() > 0.0001f)
         {
-            TargetPosition += moveInput.Normalized() * currentSpeed * deltaFloat;
-            UpdateCamera();
-        }
-
-        // Reset target to origin
-        if (Input.IsKeyPressed(Key.R) || Input.IsKeyPressed(Key.Home))
-        {
-            TargetPosition = Vector3.Zero;
-            UpdateCamera();
+            Position += moveInput.Normalized() * currentSpeed * deltaFloat;
         }
     }
 
@@ -101,29 +86,17 @@ public partial class OrbitCamera : Camera3D
                 _viewportControl.GrabFocus();
             }
 
-            // Zoom in / out
-            if (mouseButton.ButtonIndex == MouseButton.WheelUp && mouseButton.Pressed)
-            {
-                OrbitDistance = Mathf.Clamp(OrbitDistance * 0.9f, MinOrbitDistance, MaxOrbitDistance);
-                UpdateCamera();
-            }
-            else if (mouseButton.ButtonIndex == MouseButton.WheelDown && mouseButton.Pressed)
-            {
-                OrbitDistance = Mathf.Clamp(OrbitDistance * 1.1f, MinOrbitDistance, MaxOrbitDistance);
-                UpdateCamera();
-            }
-
             // Track mouse buttons for dragging
             if (mouseButton.ButtonIndex == MouseButton.Middle)
             {
                 _isMiddleMouseDown = mouseButton.Pressed;
             }
-            else if (mouseButton.ButtonIndex == MouseButton.Right)
+            else if (mouseButton.ButtonIndex == MouseButton.Left)
             {
-                _isRightMouseDown = mouseButton.Pressed;
+                _isLeftMouseDown = mouseButton.Pressed;
                 if (mouseButton.Pressed)
                 {
-                    _rightMouseDownPos = mouseButton.Position;
+                    _mouseDownPos = mouseButton.Position;
                 }
             }
         }
@@ -131,47 +104,13 @@ public partial class OrbitCamera : Camera3D
         {
             // Orbit rotation via Middle Mouse drag or Right Mouse drag
             bool isRotating = _isMiddleMouseDown ||
-                              (_isRightMouseDown && mouseMotion.Position.DistanceTo(_rightMouseDownPos) > DragThreshold);
+                              (_isLeftMouseDown && mouseMotion.Position.DistanceTo(_mouseDownPos) > DragThreshold);
 
             if (isRotating)
             {
-                // Shift + Middle Mouse pans the target directly
-                if (_isMiddleMouseDown && Input.IsKeyPressed(Key.Shift))
-                {
-                    Vector3 right = GlobalTransform.Basis.X.Normalized();
-                    Vector3 up = GlobalTransform.Basis.Y.Normalized();
-                    float panFactor = OrbitDistance * 0.002f;
-
-                    TargetPosition += (-right * mouseMotion.Relative.X + up * mouseMotion.Relative.Y) * panFactor;
-                }
-                else
-                {
-                    _yaw -= mouseMotion.Relative.X * MouseSensitivity;
-                    _pitch -= mouseMotion.Relative.Y * MouseSensitivity;
-
-                    _pitch = Mathf.Clamp(
-                        _pitch,
-                        -Mathf.Pi / 2.0f + 0.01f,
-                        Mathf.Pi / 2.0f - 0.01f
-                    );
-                }
-
-                UpdateCamera();
+                RotateY(mouseMotion.Relative.X * MouseSensitivity);
+                RotateX(mouseMotion.Relative.Y * MouseSensitivity);
             }
         }
-    }
-
-    public void UpdateCamera()
-    {
-        Vector3 orbitOffset = new(
-            Mathf.Cos(_pitch) * Mathf.Sin(_yaw),
-            Mathf.Sin(_pitch),
-            Mathf.Cos(_pitch) * Mathf.Cos(_yaw)
-        );
-
-        Position = TargetPosition + orbitOffset * OrbitDistance;
-        GlobalPosition = Position;
-
-        LookAt(TargetPosition, Vector3.Up);
     }
 }

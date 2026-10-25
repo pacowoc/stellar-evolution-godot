@@ -13,17 +13,6 @@ public partial class GalaxyClusterChunkManager : Node3D
 {
     [Export] public int SpawnDistance { get; set; } = 5;
     [Export] public int DespawnDistance { get; set; } = 6;
-
-    /// <summary>
-    /// Backwards compatibility alias for SpawnDistance.
-    /// </summary>
-    [Export]
-    public int RenderDistance
-    {
-        get => SpawnDistance;
-        set => SpawnDistance = value;
-    }
-
     [Export] public Vector3I CenterChunk { get; set; } = Vector3I.Zero;
     [Export] public float ChunkSize { get; set; } = 1.0f;
     [Export] public float RegionSize { get; set; } = 100.0f;
