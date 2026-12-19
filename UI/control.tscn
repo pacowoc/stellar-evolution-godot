@@ -2,6 +2,8 @@
 
 [ext_resource type="Script" uid="uid://s1ww871uev2u" path="res://UniverseMap/OrbitCamera.cs" id="1_fj5cn"]
 [ext_resource type="Script" uid="uid://coo5infs3lmm5" path="res://UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkManager.cs" id="2_kbped"]
+[ext_resource type="Script" path="res://UI/ClusterInfoPanel.cs" id="3_cluster_info"]
+[ext_resource type="Script" path="res://UniverseMap/GalaxyClusterMultiMesh/GalaxyDotFieldManager.cs" id="4_galaxy_dots"]
 
 [sub_resource type="Environment" id="Environment_qtu10"]
 volumetric_fog_enabled = true
@@ -33,3 +35,16 @@ _viewportControl = NodePath("../../..")
 [node name="GalaxyClusterChunkManager" type="Node3D" parent="UniverseMap/WorldEnvironment" unique_id=480448344 node_paths=PackedStringArray("TargetCamera")]
 script = ExtResource("2_kbped")
 TargetCamera = NodePath("../Camera3D")
+
+[node name="GalaxyDotFieldManager" type="Node3D" parent="UniverseMap/WorldEnvironment" node_paths=PackedStringArray("ChunkManager")]
+script = ExtResource("4_galaxy_dots")
+ChunkManager = NodePath("../GalaxyClusterChunkManager")
+
+[node name="OverlayUI" type="CanvasLayer" parent="."]
+layer = 10
+
+[node name="ClusterInfoPanel" type="PanelContainer" parent="OverlayUI" node_paths=PackedStringArray("_chunkManager", "_galaxyManager")]
+visible = false
+script = ExtResource("3_cluster_info")
+_chunkManager = NodePath("../../UniverseMap/WorldEnvironment/GalaxyClusterChunkManager")
+_galaxyManager = NodePath("../../UniverseMap/WorldEnvironment/GalaxyDotFieldManager")

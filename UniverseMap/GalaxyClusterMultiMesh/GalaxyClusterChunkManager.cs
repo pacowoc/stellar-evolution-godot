@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Godot;
+using StellarEvolution.UI.Utils;
 
 namespace StellarEvolution.UniverseMap.GalaxyClusterMultiMesh;
 
@@ -20,6 +21,7 @@ public partial class GalaxyClusterChunkManager : Node3D
 
     [Export] public bool AutoRefreshOnCenterChange { get; set; } = true;
     [Export] public bool EnablePicking { get; set; } = true;
+    [Export] public bool FocusCameraOnSelect { get; set; } = true;
     [Export] public float PickingRadiusMultiplier { get; set; } = 1.0f;
     [Export] public int MaxPickingRadiusChunks { get; set; } = 3;
     [Export] public float DistanceFadeStrength { get; set; } = 1.0f;
@@ -29,20 +31,39 @@ public partial class GalaxyClusterChunkManager : Node3D
     [Signal] public delegate void ClusterHoveredEventHandler(GalaxyCluster cluster);
     [Signal] public delegate void ClusterUnhoveredEventHandler();
     [Signal] public delegate void ClusterSelectedEventHandler(GalaxyCluster cluster);
+    [Signal] public delegate void SelectionClearedEventHandler();
 
     public static readonly StringName SignalChunksRefreshed = "ChunksRefreshed";
     public static readonly StringName SignalClusterHovered = "ClusterHovered";
     public static readonly StringName SignalClusterUnhovered = "ClusterUnhovered";
     public static readonly StringName SignalClusterSelected = "ClusterSelected";
+    public static readonly StringName SignalSelectionCleared = "SelectionCleared";
 
     protected GalaxyClusterChunkFactory? _factory;
     protected readonly Dictionary<Vector3I, GalaxyClusterChunk> _activeChunks = [];
 
     protected GalaxyClusterChunk? _hoveredChunk;
     protected int _hoveredClusterIndex = -1;
+    protected GalaxyClusterChunk? _selectedChunk;
+    protected int _selectedClusterIndex = -1;
+    private GalaxyDotFieldManager? _galaxyDotManager;
+
+    private bool _isLeftMouseDown = false;
+    private Vector2 _leftMouseDownPos = Vector2.Zero;
+    private const float ClickDragThreshold = 5.0f;
 
     public IReadOnlyDictionary<Vector3I, GalaxyClusterChunk> ActiveChunks => _activeChunks;
     public GalaxyClusterChunkFactory? Factory => _factory;
+    public bool IsInspectingSelectedCluster { get; private set; }
+    private bool IsHoveringGalaxy => _galaxyDotManager != null && IsInstanceValid(_galaxyDotManager) && _galaxyDotManager.IsHoveringGalaxy;
+
+    public GalaxyCluster? SelectedCluster =>
+        (_selectedChunk != null &&
+         IsInstanceValid(_selectedChunk) &&
+         _selectedClusterIndex >= 0 &&
+         _selectedClusterIndex < _selectedChunk.Clusters.Count)
+            ? _selectedChunk.Clusters[_selectedClusterIndex]
+            : null;
 
     public override void _Ready()
     {
@@ -63,6 +84,31 @@ public partial class GalaxyClusterChunkManager : Node3D
         CenterChunk = GetCurrentCameraChunk();
 
         Refresh();
+        EnsureGalaxyDotFieldManager();
+    }
+
+    private void EnsureGalaxyDotFieldManager()
+    {
+        Node? parent = GetParent();
+        if (parent == null)
+            return;
+
+        foreach (Node child in parent.GetChildren())
+        {
+            if (child is GalaxyDotFieldManager existing)
+            {
+                _galaxyDotManager = existing;
+                return;
+            }
+        }
+
+        var manager = new GalaxyDotFieldManager
+        {
+            Name = "GalaxyDotFieldManager",
+            ChunkManager = this
+        };
+        _galaxyDotManager = manager;
+        parent.CallDeferred(Node.MethodName.AddChild, manager);
     }
 
     private void InitializeFactory()
@@ -97,7 +143,22 @@ public partial class GalaxyClusterChunkManager : Node3D
 
         if (EnablePicking)
         {
-            UpdateHover();
+            if (IsHoveringGalaxy)
+            {
+                if (_hoveredChunk != null || _hoveredClusterIndex != -1)
+                {
+                    GalaxyClusterChunk? prevHoveredChunk = _hoveredChunk;
+                    int prevHoveredIndex = _hoveredClusterIndex;
+                    _hoveredChunk = null;
+                    _hoveredClusterIndex = -1;
+                    RefreshClusterVisual(prevHoveredChunk, prevHoveredIndex);
+                    EmitSignal(SignalClusterUnhovered);
+                }
+            }
+            else
+            {
+                UpdateHover();
+            }
         }
     }
 
@@ -128,20 +189,129 @@ public partial class GalaxyClusterChunkManager : Node3D
 
     public override void _UnhandledInput(InputEvent @event)
     {
-        if (!EnablePicking)
+        if (!EnablePicking || IsHoveringGalaxy)
             return;
 
-        if (@event is InputEventMouseButton mouseButton &&
-            mouseButton.ButtonIndex == MouseButton.Right &&
-            mouseButton.Pressed &&
-            _hoveredChunk != null &&
-            _hoveredClusterIndex >= 0 &&
-            _hoveredClusterIndex < _hoveredChunk.Clusters.Count)
+        if (@event is InputEventMouseButton mouseButton)
         {
-            GalaxyCluster cluster = _hoveredChunk.Clusters[_hoveredClusterIndex];
-            ReportCluster(cluster, _hoveredChunk, _hoveredClusterIndex);
-            EmitSignal(SignalClusterSelected, cluster);
+            if (mouseButton.ButtonIndex == MouseButton.Right && mouseButton.Pressed)
+            {
+                SelectHoveredCluster();
+            }
+            else if (mouseButton.ButtonIndex == MouseButton.Left)
+            {
+                if (mouseButton.Pressed)
+                {
+                    _isLeftMouseDown = true;
+                    _leftMouseDownPos = mouseButton.Position;
+                }
+                else if (_isLeftMouseDown)
+                {
+                    _isLeftMouseDown = false;
+                    if (mouseButton.Position.DistanceTo(_leftMouseDownPos) <= ClickDragThreshold)
+                    {
+                        SelectHoveredCluster();
+                    }
+                }
+            }
         }
+    }
+
+    private void SelectHoveredCluster()
+    {
+        if (_hoveredChunk == null ||
+            _hoveredClusterIndex < 0 ||
+            _hoveredClusterIndex >= _hoveredChunk.Clusters.Count)
+        {
+            return;
+        }
+
+        GalaxyClusterChunk? prevSelectedChunk = _selectedChunk;
+        int prevSelectedIndex = _selectedClusterIndex;
+
+        _selectedChunk = _hoveredChunk;
+        _selectedClusterIndex = _hoveredClusterIndex;
+        IsInspectingSelectedCluster = false;
+
+        RefreshClusterVisual(prevSelectedChunk, prevSelectedIndex);
+        RefreshClusterVisual(_selectedChunk, _selectedClusterIndex);
+
+        GalaxyCluster cluster = _hoveredChunk.Clusters[_hoveredClusterIndex];
+        if (FocusCameraOnSelect && TargetCamera is OrbitCamera orbitCamera && IsInstanceValid(orbitCamera))
+        {
+            Vector3 worldPos = ToGlobal(cluster.GetWorldPosition(ChunkSize));
+            float worldExtent = (cluster.Radius * Mathf.Max(1.0f, cluster.Elongation)) / Mathf.Max(RegionSize, 0.0001f);
+            orbitCamera.FocusOn(worldPos, worldExtent);
+        }
+        ReportCluster(cluster, _hoveredChunk, _hoveredClusterIndex);
+        EmitSignal(SignalClusterSelected, cluster);
+    }
+
+    public void SetInspectionMode(bool inspecting)
+    {
+        if (IsInspectingSelectedCluster == inspecting)
+            return;
+
+        IsInspectingSelectedCluster = inspecting;
+        _isLeftMouseDown = false;
+
+        if (inspecting)
+        {
+            GalaxyClusterChunk? prevHoveredChunk = _hoveredChunk;
+            int prevHoveredIndex = _hoveredClusterIndex;
+            _hoveredChunk = null;
+            _hoveredClusterIndex = -1;
+            RefreshClusterVisual(prevHoveredChunk, prevHoveredIndex);
+            if (prevHoveredChunk != null && prevHoveredIndex != -1)
+            {
+                EmitSignal(SignalClusterUnhovered);
+            }
+        }
+
+        RefreshClusterVisual(_selectedChunk, _selectedClusterIndex);
+    }
+
+    public void ClearSelection()
+    {
+        GalaxyClusterChunk? prevSelectedChunk = _selectedChunk;
+        int prevSelectedIndex = _selectedClusterIndex;
+        bool hadSelection = prevSelectedChunk != null && prevSelectedIndex >= 0;
+
+        _selectedChunk = null;
+        _selectedClusterIndex = -1;
+        IsInspectingSelectedCluster = false;
+
+        RefreshClusterVisual(prevSelectedChunk, prevSelectedIndex);
+
+        if (TargetCamera is OrbitCamera orbitCamera && IsInstanceValid(orbitCamera))
+        {
+            orbitCamera.SetSlowMovementMode(false);
+        }
+
+        if (hadSelection)
+        {
+            EmitSignal(SignalSelectionCleared);
+        }
+    }
+
+    public void SetClusterPopulatedBlend(Vector3I chunkCoord, int clusterIndex, float blend)
+    {
+        GalaxyClusterChunk? chunk = GetChunk(chunkCoord);
+        if (chunk == null || !IsInstanceValid(chunk))
+            return;
+
+        chunk.SetClusterPopulatedBlend(clusterIndex, blend);
+        RefreshClusterVisual(chunk, clusterIndex);
+    }
+
+    protected void RefreshClusterVisual(GalaxyClusterChunk? chunk, int index)
+    {
+        if (chunk == null || !IsInstanceValid(chunk) || index < 0)
+            return;
+
+        bool isHovered = chunk == _hoveredChunk && index == _hoveredClusterIndex;
+        bool isSelected = chunk == _selectedChunk && index == _selectedClusterIndex;
+        chunk.SetClusterColorState(index, isHovered, isSelected, isSelected && IsInspectingSelectedCluster);
     }
 
     /// <summary>
@@ -310,6 +480,14 @@ public partial class GalaxyClusterChunkManager : Node3D
             EmitSignal(SignalClusterUnhovered);
         }
 
+        if (_selectedChunk == chunk)
+        {
+            _selectedChunk = null;
+            _selectedClusterIndex = -1;
+            IsInspectingSelectedCluster = false;
+            EmitSignal(SignalSelectionCleared);
+        }
+
         if (IsInstanceValid(chunk))
         {
             RemoveChild(chunk);
@@ -364,7 +542,8 @@ public partial class GalaxyClusterChunkManager : Node3D
             if (diff.X * diff.X + diff.Y * diff.Y + diff.Z * diff.Z > maxPickingDistSq)
                 continue;
 
-            var hit = chunk.FindNearestCluster(rayOrigin, rayDirection, PickingRadiusMultiplier, maxWorldPickDist);
+            int ignoreIndex = (IsInspectingSelectedCluster && chunk == _selectedChunk) ? _selectedClusterIndex : -1;
+            var hit = chunk.FindNearestCluster(rayOrigin, rayDirection, PickingRadiusMultiplier, maxWorldPickDist, ignoreIndex);
             if (hit.HasValue && hit.Value.Distance < nearestDistance)
             {
                 nearestDistance = hit.Value.Distance;
@@ -376,17 +555,17 @@ public partial class GalaxyClusterChunkManager : Node3D
         if (nearestChunk == _hoveredChunk && nearestIndex == _hoveredClusterIndex)
             return;
 
-        if (_hoveredChunk != null && IsInstanceValid(_hoveredChunk) && _hoveredClusterIndex != -1)
-        {
-            _hoveredChunk.SetClusterHovered(_hoveredClusterIndex, false);
-        }
+        GalaxyClusterChunk? prevHoveredChunk = _hoveredChunk;
+        int prevHoveredIndex = _hoveredClusterIndex;
 
         _hoveredChunk = nearestChunk;
         _hoveredClusterIndex = nearestIndex;
 
+        RefreshClusterVisual(prevHoveredChunk, prevHoveredIndex);
+        RefreshClusterVisual(_hoveredChunk, _hoveredClusterIndex);
+
         if (_hoveredChunk != null && _hoveredClusterIndex != -1)
         {
-            _hoveredChunk.SetClusterHovered(_hoveredClusterIndex, true);
             GalaxyCluster cluster = _hoveredChunk.Clusters[_hoveredClusterIndex];
             EmitSignal(SignalClusterHovered, cluster);
         }
@@ -398,9 +577,16 @@ public partial class GalaxyClusterChunkManager : Node3D
 
     protected void ReportCluster(GalaxyCluster cluster, GalaxyClusterChunk chunk, int instanceIndex)
     {
+        GalaxyClusterProperties p = cluster.GetProperties(RegionSize);
         GD.Print("========================================");
         GD.Print("Galaxy Cluster Selected: ", cluster.Name);
+        GD.Print("Class: ", p.Classification, " (", p.DynamicalState, ")");
         GD.Print("========================================");
+        GD.Print("Mass (M200): ", AstronomicalUnits.FormatSolarMass(p.MassSolar, 2));
+        GD.Print("Age: ", $"{p.AgeGyr:F2} Gyr (z_form = {p.FormationRedshift:F2})");
+        GD.Print("Metallicity: ", $"{p.MetallicitySolar:F2} Zsun ([Fe/H] = {p.MetallicityFeH:+0.00;-0.00})");
+        GD.Print("ICM Temp: ", AstronomicalUnits.FormatTemperatureKeV(p.IcmTemperatureKeV));
+        GD.Print("Velocity Dispersion: ", $"{p.VelocityDispersionKmS:F0} km/s");
         GD.Print("MultiMesh Instance: ", instanceIndex);
         GD.Print("Chunk Coordinate: ", cluster.Chunk);
         GD.Print("Cell Location: ", cluster.Location);

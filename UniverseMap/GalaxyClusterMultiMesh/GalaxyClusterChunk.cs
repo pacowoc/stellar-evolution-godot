@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Godot;
 
@@ -18,13 +19,23 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
     public const float DefaultRegionSize = 100.0f;
     public const float DefaultChunkSize = 1.0f;
 
-    public static readonly Color ClusterColor = new(1.0f, 0.754f, 0.396f);
-    public static readonly Color ClusterColor2 = Colors.White;
-    public static readonly Color ClusterColor3 = new(0.479f, 0.864f, 1.0f);
-    public static readonly Color PickingHighlightColor = Colors.Red;
+    public const float DefaultClusterAlpha = 0.0f;
+    public const float UnpopulatedMinAlpha = 0.16f;
+    public const float UnpopulatedMaxAlpha = 0.36f;
+    public const float HoverHighlightAlpha = 0.45f;
+    public const float SelectedHighlightAlpha = 0.85f;
+    public const float InspectedHaloAlpha = 0.0f;
+
+    public static readonly Color ClusterColor = new(1.0f, 1.0f, 1.0f, DefaultClusterAlpha);
+    public static readonly Color ClusterColor2 = ClusterColor;
+    public static readonly Color ClusterColor3 = ClusterColor;
+    public static readonly Color PickingHighlightColor = new(1.0f, 0.25f, 0.25f, HoverHighlightAlpha);
+    public static readonly Color SelectedHighlightColor = new(1.0f, 0.90f, 0.20f, SelectedHighlightAlpha);
+    public static readonly Color InspectedHighlightColor = new(1.0f, 0.90f, 0.20f, InspectedHaloAlpha);
 
     protected SphereMesh? _sphereMesh;
     protected ShaderMaterial? _clusterMaterial;
+    private float[] _populatedBlends = [];
 
     public Vector3I Location { get; set; }
     public float ChunkSize { get; set; } = DefaultChunkSize;
@@ -117,7 +128,7 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
         };
 
         material.SetShaderParameter("emission_multiplier", EmissionMultiplier);
-        material.SetShaderParameter("solid_alpha", 0.4f);
+        material.SetShaderParameter("solid_alpha", 0.05f);
         material.SetShaderParameter("distance_fade_strength", fadeStrength);
         material.SetShaderParameter("distance_fade_max", fadeMax);
 
@@ -136,6 +147,7 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
             return;
 
         Multimesh.InstanceCount = Clusters.Count;
+        _populatedBlends = new float[Clusters.Count];
 
         if (Clusters.Count == 0)
             return;
@@ -165,7 +177,7 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
 
             Multimesh.SetInstanceColor(
                 i,
-                GetClusterBaseColor(cluster.Radius)
+                GetClusterBaseColorAt(i)
             );
         }
     }
@@ -184,7 +196,8 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
         Vector3 rayOrigin,
         Vector3 rayDirection,
         float pickingRadiusMultiplier = 1.0f,
-        float maxDistance = float.PositiveInfinity)
+        float maxDistance = float.PositiveInfinity,
+        int ignoreIndex = -1)
     {
         if (Multimesh == null || Clusters.Count == 0)
             return null;
@@ -197,6 +210,9 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
 
         for (int i = 0; i < Clusters.Count; i++)
         {
+            if (i == ignoreIndex)
+                continue;
+
             GalaxyCluster cluster = Clusters[i];
             Vector3 worldCenter = ToGlobal(cluster.Position * ChunkSize);
 
@@ -222,17 +238,53 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
     }
 
     /// <summary>
-    /// Sets the hover highlight color on the specified instance.
+    /// Sets the visual color/alpha state on the specified instance.
+    /// Selection takes priority over hover, which takes priority over the base color.
+    /// When inspecting a selected cluster's internal galaxies, it dims to a faint golden halo.
     /// </summary>
-    public void SetClusterHovered(int index, bool hovered)
+    public void SetClusterColorState(int index, bool hovered, bool selected, bool inspected = false)
     {
         if (Multimesh == null || index < 0 || index >= Clusters.Count)
             return;
 
-        Multimesh.SetInstanceColor(
-            index,
-            hovered ? PickingHighlightColor : GetClusterBaseColor(Clusters[index].Radius)
-        );
+        Color color = selected
+            ? (inspected ? InspectedHighlightColor : SelectedHighlightColor)
+            : hovered
+                ? PickingHighlightColor
+                : GetClusterBaseColorAt(index);
+
+        Multimesh.SetInstanceColor(index, color);
+    }
+
+    public void SetClusterPopulatedBlend(int index, float blend)
+    {
+        if (index >= 0 && index < _populatedBlends.Length)
+        {
+            _populatedBlends[index] = Mathf.Clamp(blend, 0.0f, 1.0f);
+        }
+    }
+
+    public static float ComputeUnpopulatedAlpha(GalaxyCluster cluster)
+    {
+        int count = Math.Clamp(cluster.EstimatedGalaxyCount, 4, Galaxy.MaxGalaxiesPerCluster);
+        float richnessT = Mathf.Clamp(Mathf.Log(count / 4.0f) / Mathf.Log(40.0f), 0.0f, 1.0f);
+        return Mathf.Lerp(UnpopulatedMinAlpha, UnpopulatedMaxAlpha, richnessT);
+    }
+
+    private Color GetClusterBaseColorAt(int index)
+    {
+        float unpopulatedAlpha = ComputeUnpopulatedAlpha(Clusters[index]);
+        float blend = (index >= 0 && index < _populatedBlends.Length) ? _populatedBlends[index] : 0.0f;
+        float alpha = Mathf.Lerp(unpopulatedAlpha, DefaultClusterAlpha, blend);
+        return new Color(1.0f, 1.0f, 1.0f, alpha);
+    }
+
+    /// <summary>
+    /// Sets the hover highlight color on the specified instance.
+    /// </summary>
+    public void SetClusterHovered(int index, bool hovered)
+    {
+        SetClusterColorState(index, hovered, selected: false);
     }
 
     public static float RaySphereIntersection(
@@ -263,14 +315,5 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
         return t1 >= 0.0f ? t1 : t2;
     }
 
-    public static Color GetClusterBaseColor(float radius)
-    {
-        if (radius > 1.0f)
-            return ClusterColor;
-
-        if (radius > 0.7f)
-            return ClusterColor2;
-
-        return ClusterColor3;
-    }
+    public static Color GetClusterBaseColor(float radius) => ClusterColor;
 }

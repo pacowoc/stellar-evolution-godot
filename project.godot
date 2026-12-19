@@ -11,10 +11,9 @@ config_version=5
 [application]
 
 config/name="Stellar Evolution"
-config/version="0.0.1"
 config/tags=PackedStringArray("gui")
 run/main_scene="uid://bbfsfr7300r5x"
-config/features=PackedStringArray("4.7", "C#", "Mobile")
+config/features=PackedStringArray("4.8", "C#", "Mobile")
 run/max_fps=60
 run/low_processor_mode=true
 config/icon="uid://dkn4kvv06fr68"
@@ -29,9 +28,10 @@ gdscript/warnings/unsafe_call_argument=1
 
 [display]
 
+window/size/mode=2
 window/size/always_on_top=true
 window/stretch/mode="canvas_items"
-window/stretch/aspect="ignore"
+window/stretch/aspect="expand"
 
 [dotnet]
 
