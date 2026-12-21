@@ -3,12 +3,12 @@
 importer="glsl"
 type="RDShaderFile"
 uid="uid://f7vxfueli8xx"
-path="res://.godot/imported/compute_clusters.glsl-ea87f82a50b81a586c0daec5f9ceb633.res"
+path="res://.godot/imported/compute_clusters.glsl-5622f1e0dcbd46eef776692b535f04a5.res"
 
 [deps]
 
-source_file="res://shaders/compute_clusters.glsl"
-dest_files=["res://.godot/imported/compute_clusters.glsl-ea87f82a50b81a586c0daec5f9ceb633.res"]
+source_file="res://src/shaders/compute_clusters.glsl"
+dest_files=["res://.godot/imported/compute_clusters.glsl-5622f1e0dcbd46eef776692b535f04a5.res"]
 
 [params]
 

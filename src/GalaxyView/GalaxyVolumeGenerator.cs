@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading.Tasks;
 using Godot;
@@ -25,12 +26,16 @@ public static class GalaxyVolumeGenerator
 {
     public const int Resolution = 128;
     private const int CoarseRes = 32;
+    private const int WorkgroupSize = 8;
+    private const string EvalShaderPath = "res://src/shaders/compute_galaxy_volume_eval.glsl";
+    private const string PackShaderPath = "res://src/shaders/compute_galaxy_volume_pack.glsl";
 
     public readonly record struct GeneratedGalaxyVolume(
         ImageTexture3D Texture,
         Vector3 PhysicalSizeKpc,
         Basis Orientation,
-        double ElapsedMs
+        double ElapsedMs,
+        bool UsedGpu
     );
 
     private readonly struct ClumpKnot
@@ -580,6 +585,413 @@ public static class GalaxyVolumeGenerator
         float stepY = physicalSize.Y / res;
         float stepZ = physicalSize.Z / res;
 
+        // Try GPU compute bake first (GLSL 450 via local RenderingDevice); fall back to CPU if unavailable
+        byte[][]? slices = TryGenerateSlicesOnGpu(
+            in evalParams, knots, res, boundsMin, stepX, stepY, stepZ
+        );
+        bool usedGpu = slices != null;
+
+        if (!usedGpu)
+        {
+            slices = GenerateSlicesOnCpu(
+                evalParams, knots, res, totalVoxels, slicePixels,
+                boundsMin, stepX, stepY, stepZ, hasDisk, isIrregular, invZ0, invDustZ0, dustTau
+            );
+        }
+
+        // Build Godot ImageTexture3D strictly on the main thread
+        var images = new Godot.Collections.Array<Image>();
+        for (int z = 0; z < res; z++)
+        {
+            images.Add(Image.CreateFromData(res, res, useMipmaps: false, Image.Format.Rgba8, slices![z]));
+        }
+
+        var texture3D = new ImageTexture3D();
+        texture3D.Create(Image.Format.Rgba8, res, res, res, useMipmaps: false, images);
+
+        sw.Stop();
+        return new GeneratedGalaxyVolume(
+            texture3D,
+            physicalSize,
+            isIrregular ? irrBasis : Basis.Identity,
+            sw.Elapsed.TotalMilliseconds,
+            usedGpu
+        );
+    }
+
+    private static byte[][]? TryGenerateSlicesOnGpu(
+        in EvalParams evalParams,
+        ClumpKnot[] knots,
+        int res,
+        Vector3 boundsMin,
+        float stepX,
+        float stepY,
+        float stepZ)
+    {
+        RenderingDevice? rd = RenderingServer.CreateLocalRenderingDevice();
+        if (rd == null)
+        {
+            GD.PushWarning("GalaxyVolumeGenerator: Local RenderingDevice unavailable; falling back to CPU.");
+            return null;
+        }
+
+        Rid evalShader = new();
+        Rid packShader = new();
+        Rid evalPipeline = new();
+        Rid packPipeline = new();
+        Rid paramsBuffer = new();
+        Rid knotsBuffer = new();
+        Rid rawBuffer = new();
+        Rid statsBuffer = new();
+        Rid packParamsBuffer = new();
+        Rid packedBuffer = new();
+        Rid evalUniformSet = new();
+        Rid packUniformSet = new();
+
+        try
+        {
+            evalShader = LoadComputeShader(rd, EvalShaderPath);
+            packShader = LoadComputeShader(rd, PackShaderPath);
+            if (!evalShader.IsValid || !packShader.IsValid)
+                return null;
+
+            evalPipeline = rd.ComputePipelineCreate(evalShader);
+            packPipeline = rd.ComputePipelineCreate(packShader);
+            if (!evalPipeline.IsValid || !packPipeline.IsValid)
+            {
+                GD.PushError("GalaxyVolumeGenerator: Failed to create compute pipeline(s).");
+                return null;
+            }
+
+            int slicePixels = res * res;
+            int totalVoxels = res * slicePixels;
+
+            byte[] evalParamBytes = PackEvalParams(in evalParams, knots.Length, res, boundsMin, stepX, stepY, stepZ);
+            byte[] knotBytes = PackKnots(knots);
+            byte[] zeroStats = BitConverter.GetBytes(0u);
+            byte[] packParamBytes = PackPackParams(res);
+
+            paramsBuffer = rd.StorageBufferCreate((uint)evalParamBytes.Length, evalParamBytes);
+            knotsBuffer = rd.StorageBufferCreate((uint)knotBytes.Length, knotBytes);
+            rawBuffer = rd.StorageBufferCreate((uint)(totalVoxels * 16));
+            statsBuffer = rd.StorageBufferCreate((uint)zeroStats.Length, zeroStats);
+            packParamsBuffer = rd.StorageBufferCreate((uint)packParamBytes.Length, packParamBytes);
+            packedBuffer = rd.StorageBufferCreate((uint)(totalVoxels * 4));
+
+            var evalUniforms = new Godot.Collections.Array<RDUniform>
+            {
+                CreateStorageUniform(0, paramsBuffer),
+                CreateStorageUniform(1, knotsBuffer),
+                CreateStorageUniform(2, rawBuffer),
+                CreateStorageUniform(3, statsBuffer)
+            };
+            evalUniformSet = rd.UniformSetCreate(evalUniforms, evalShader, 0);
+
+            var packUniforms = new Godot.Collections.Array<RDUniform>
+            {
+                CreateStorageUniform(0, packParamsBuffer),
+                CreateStorageUniform(1, rawBuffer),
+                CreateStorageUniform(2, statsBuffer),
+                CreateStorageUniform(3, packedBuffer)
+            };
+            packUniformSet = rd.UniformSetCreate(packUniforms, packShader, 0);
+
+            if (!evalUniformSet.IsValid || !packUniformSet.IsValid)
+            {
+                GD.PushError("GalaxyVolumeGenerator: Failed to create compute uniform set(s).");
+                return null;
+            }
+
+            uint groups = (uint)Math.Max(1, (res + WorkgroupSize - 1) / WorkgroupSize);
+
+            long computeList = rd.ComputeListBegin();
+            rd.ComputeListBindComputePipeline(computeList, evalPipeline);
+            rd.ComputeListBindUniformSet(computeList, evalUniformSet, 0);
+            rd.ComputeListDispatch(computeList, groups, groups, groups);
+
+            // Ensure Pass 1 raw voxels and global max luminance reduction are visible to Pass 2
+            rd.ComputeListAddBarrier(computeList);
+
+            rd.ComputeListBindComputePipeline(computeList, packPipeline);
+            rd.ComputeListBindUniformSet(computeList, packUniformSet, 0);
+            rd.ComputeListDispatch(computeList, groups, groups, groups);
+            rd.ComputeListEnd();
+
+            rd.Submit();
+            rd.Sync();
+
+            byte[] packed = rd.BufferGetData(packedBuffer);
+            int expectedBytes = totalVoxels * 4;
+            if (packed.Length < expectedBytes)
+            {
+                GD.PushError($"GalaxyVolumeGenerator: Short GPU readback ({packed.Length} < {expectedBytes} bytes).");
+                return null;
+            }
+
+            int sliceBytes = slicePixels * 4;
+            byte[][] slices = new byte[res][];
+            for (int iz = 0; iz < res; iz++)
+            {
+                byte[] slice = new byte[sliceBytes];
+                Buffer.BlockCopy(packed, iz * sliceBytes, slice, 0, sliceBytes);
+                slices[iz] = slice;
+            }
+
+            return slices;
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"GalaxyVolumeGenerator: GPU compute failed ({ex.Message}); falling back to CPU.");
+            return null;
+        }
+        finally
+        {
+            if (packUniformSet.IsValid) rd.FreeRid(packUniformSet);
+            if (evalUniformSet.IsValid) rd.FreeRid(evalUniformSet);
+            if (packPipeline.IsValid) rd.FreeRid(packPipeline);
+            if (evalPipeline.IsValid) rd.FreeRid(evalPipeline);
+            if (packShader.IsValid) rd.FreeRid(packShader);
+            if (evalShader.IsValid) rd.FreeRid(evalShader);
+            if (packedBuffer.IsValid) rd.FreeRid(packedBuffer);
+            if (rawBuffer.IsValid) rd.FreeRid(rawBuffer);
+            if (statsBuffer.IsValid) rd.FreeRid(statsBuffer);
+            if (knotsBuffer.IsValid) rd.FreeRid(knotsBuffer);
+            if (paramsBuffer.IsValid) rd.FreeRid(paramsBuffer);
+            if (packParamsBuffer.IsValid) rd.FreeRid(packParamsBuffer);
+            rd.Free();
+        }
+    }
+
+    private static Rid LoadComputeShader(RenderingDevice rd, string path)
+    {
+        RDShaderFile? shaderFile = GD.Load<RDShaderFile>(path);
+        if (shaderFile == null)
+        {
+            GD.PushError($"GalaxyVolumeGenerator: Failed to load {path}.");
+            return new Rid();
+        }
+
+        RDShaderSpirV? spirv = shaderFile.GetSpirV();
+        if (spirv == null)
+        {
+            GD.PushError($"GalaxyVolumeGenerator: Failed to retrieve SPIR-V for {path}.");
+            return new Rid();
+        }
+
+        if (!string.IsNullOrEmpty(spirv.CompileErrorCompute))
+        {
+            GD.PushError($"GalaxyVolumeGenerator: Compute shader compile error in {path}: {spirv.CompileErrorCompute}");
+            return new Rid();
+        }
+
+        Rid shader = rd.ShaderCreateFromSpirV(spirv);
+        if (!shader.IsValid)
+        {
+            GD.PushError($"GalaxyVolumeGenerator: ShaderCreateFromSpirV failed for {path}.");
+        }
+        return shader;
+    }
+
+    private static RDUniform CreateStorageUniform(int binding, Rid buffer)
+    {
+        var uniform = new RDUniform
+        {
+            UniformType = RenderingDevice.UniformType.StorageBuffer,
+            Binding = binding
+        };
+        uniform.AddId(buffer);
+        return uniform;
+    }
+
+    private static byte[] PackEvalParams(
+        in EvalParams p,
+        int knotCount,
+        int res,
+        Vector3 boundsMin,
+        float stepX,
+        float stepY,
+        float stepZ)
+    {
+        // Exact 320-byte std430 layout (20 x ivec4/vec4) matching compute_galaxy_volume_eval.glsl
+        var buffer = new List<byte>(320);
+
+        void AddInt(int v) => buffer.AddRange(BitConverter.GetBytes(v));
+        void AddFloat(float v) => buffer.AddRange(BitConverter.GetBytes(v));
+
+        // flags
+        AddInt(res);
+        AddInt(p.IsIrregular ? 1 : 0);
+        AddInt(p.HasDisk ? 1 : 0);
+        AddInt(p.HasBar ? 1 : 0);
+
+        // counts
+        AddInt(p.ArmCount);
+        AddInt(knotCount);
+        AddInt(unchecked((int)p.NoiseSeed));
+        AddInt(0);
+
+        // bounds_min
+        AddFloat(boundsMin.X);
+        AddFloat(boundsMin.Y);
+        AddFloat(boundsMin.Z);
+        AddFloat(0.0f);
+
+        // voxel_step
+        AddFloat(stepX);
+        AddFloat(stepY);
+        AddFloat(stepZ);
+        AddFloat(0.0f);
+
+        // bulge0
+        AddFloat(p.BToT);
+        AddFloat(p.DiskWeight);
+        AddFloat(p.InvSersicN);
+        AddFloat(p.SersicBn);
+
+        // bulge1
+        AddFloat(p.SersicPn);
+        AddFloat(p.BulgeRe);
+        AddFloat(p.BulgeSoftSq);
+        AddFloat(p.InvQ);
+
+        // bulge2
+        AddFloat(p.InvS);
+        AddFloat(p.BulgeAmp);
+        AddFloat(p.BulgeMaxRaw);
+        AddFloat(p.Clumpiness);
+
+        // disk0
+        AddFloat(p.HR);
+        AddFloat(p.InvHR);
+        AddFloat(p.Z0);
+        AddFloat(1.0f / Math.Max(p.Z0, 1e-4f));
+
+        // disk1
+        AddFloat(p.TruncR);
+        AddFloat(p.TruncWidth);
+        AddFloat(p.ArmAmp);
+        AddFloat(p.ArmPhase);
+
+        // disk2
+        AddFloat(p.CotPitch);
+        AddFloat(p.ArmRefR);
+        AddFloat(p.SfActivity);
+        AddFloat(0.0f);
+
+        // bar0
+        AddFloat(p.BarFrac);
+        AddFloat(p.InvBarA);
+        AddFloat(p.InvBarB);
+        AddFloat(p.InvBarC);
+
+        // bar1
+        AddFloat(p.CosBar);
+        AddFloat(p.SinBar);
+        AddFloat(0.0f);
+        AddFloat(0.0f);
+
+        // dust0
+        AddFloat(p.InvDustHR);
+        AddFloat(p.InvDustZ0);
+        AddFloat(p.DustTau);
+        AddFloat(0.0f);
+
+        // irr0
+        AddFloat(p.IrrScale);
+        AddFloat(p.IrrCoreU);
+        AddFloat(p.IrrAmp);
+        AddFloat(p.IrrWarpFreq);
+
+        // irr1
+        AddFloat(p.IrrCloudFreq);
+        AddFloat(p.IrrDustFreq);
+        AddFloat(p.LobeInvScale);
+        AddFloat(p.LobeWeight);
+
+        // irr_lobe
+        AddFloat(p.LobeX);
+        AddFloat(p.LobeY);
+        AddFloat(p.LobeZ);
+        AddFloat(0.0f);
+
+        // col_core
+        AddFloat(p.CoreOldR);
+        AddFloat(p.CoreOldG);
+        AddFloat(p.CoreOldB);
+        AddFloat(0.0f);
+
+        // col_halo
+        AddFloat(p.OuterHaloR);
+        AddFloat(p.OuterHaloG);
+        AddFloat(p.OuterHaloB);
+        AddFloat(0.0f);
+
+        // col_inter
+        AddFloat(p.InterArmR);
+        AddFloat(p.InterArmG);
+        AddFloat(p.InterArmB);
+        AddFloat(0.0f);
+
+        // col_young
+        AddFloat(p.YoungDiskR);
+        AddFloat(p.YoungDiskG);
+        AddFloat(p.YoungDiskB);
+        AddFloat(0.0f);
+
+        return [.. buffer];
+    }
+
+    private static byte[] PackKnots(ClumpKnot[] knots)
+    {
+        // std430 requires a non-empty storage buffer binding even when knotCount == 0
+        if (knots.Length == 0)
+            return new byte[32];
+
+        var buffer = new List<byte>(knots.Length * 32);
+        void AddFloat(float v) => buffer.AddRange(BitConverter.GetBytes(v));
+
+        for (int i = 0; i < knots.Length; i++)
+        {
+            ref readonly ClumpKnot kn = ref knots[i];
+            AddFloat(kn.X);
+            AddFloat(kn.Y);
+            AddFloat(kn.Z);
+            AddFloat(kn.InvTwoSigmaSq);
+            AddFloat(kn.ColR);
+            AddFloat(kn.ColG);
+            AddFloat(kn.ColB);
+            AddFloat(kn.Weight);
+        }
+
+        return [.. buffer];
+    }
+
+    private static byte[] PackPackParams(int res)
+    {
+        var buffer = new List<byte>(16);
+        buffer.AddRange(BitConverter.GetBytes(res));
+        buffer.AddRange(BitConverter.GetBytes(0));
+        buffer.AddRange(BitConverter.GetBytes(0));
+        buffer.AddRange(BitConverter.GetBytes(0));
+        return [.. buffer];
+    }
+
+    private static byte[][] GenerateSlicesOnCpu(
+        EvalParams evalParams,
+        ClumpKnot[] knots,
+        int res,
+        int totalVoxels,
+        int slicePixels,
+        Vector3 boundsMin,
+        float stepX,
+        float stepY,
+        float stepZ,
+        bool hasDisk,
+        bool isIrregular,
+        float invZ0,
+        float invDustZ0,
+        float dustTau)
+    {
         float[] rawR = new float[totalVoxels];
         float[] rawG = new float[totalVoxels];
         float[] rawB = new float[totalVoxels];
@@ -703,23 +1115,7 @@ public static class GalaxyVolumeGenerator
             slices[iz] = sliceBytes;
         });
 
-        // Build Godot ImageTexture3D strictly on the main thread
-        var images = new Godot.Collections.Array<Image>();
-        for (int z = 0; z < res; z++)
-        {
-            images.Add(Image.CreateFromData(res, res, useMipmaps: false, Image.Format.Rgba8, slices[z]));
-        }
-
-        var texture3D = new ImageTexture3D();
-        texture3D.Create(Image.Format.Rgba8, res, res, res, useMipmaps: false, images);
-
-        sw.Stop();
-        return new GeneratedGalaxyVolume(
-            texture3D,
-            physicalSize,
-            isIrregular ? irrBasis : Basis.Identity,
-            sw.Elapsed.TotalMilliseconds
-        );
+        return slices;
     }
 
     private static void EvaluateVoxel(

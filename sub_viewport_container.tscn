@@ -1,0 +1,50 @@
+[gd_scene format=3 uid="uid://c81onm3i81x73"]
+
+[ext_resource type="Script" path="res://UniverseMap/OrbitCamera.cs" id="1_niex8"]
+[ext_resource type="Script" path="res://UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkManager.cs" id="2_wpm43"]
+[ext_resource type="Script" path="res://UniverseMap/GalaxyClusterMultiMesh/GalaxyDotFieldManager.cs" id="3_rwk7q"]
+[ext_resource type="Script" path="res://UI/ClusterInfoPanel.cs" id="4_hapya"]
+
+[sub_resource type="Environment" id="Environment_qtu10"]
+volumetric_fog_enabled = true
+volumetric_fog_density = 0.0
+volumetric_fog_gi_inject = 0.0
+volumetric_fog_anisotropy = 0.0
+volumetric_fog_length = 32.0
+
+[node name="SubViewportContainer" type="SubViewportContainer" unique_id=1377612309]
+offset_right = 1152.0
+offset_bottom = 648.0
+focus_mode = 2
+
+[node name="UniverseMap" type="SubViewport" parent="." unique_id=612093476]
+handle_input_locally = false
+size = Vector2i(1152, 648)
+render_target_clear_mode = 1
+render_target_update_mode = 4
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="UniverseMap" unique_id=4819432]
+environment = SubResource("Environment_qtu10")
+
+[node name="Camera3D" type="Camera3D" parent="UniverseMap/WorldEnvironment" unique_id=1569338576 node_paths=PackedStringArray("_viewportControl")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4)
+current = true
+script = ExtResource("1_niex8")
+_viewportControl = NodePath("../../..")
+
+[node name="GalaxyClusterChunkManager" type="Node3D" parent="UniverseMap/WorldEnvironment" unique_id=480448344 node_paths=PackedStringArray("TargetCamera")]
+script = ExtResource("2_wpm43")
+TargetCamera = NodePath("../Camera3D")
+
+[node name="GalaxyDotFieldManager" type="Node3D" parent="UniverseMap/WorldEnvironment" unique_id=1978737715 node_paths=PackedStringArray("ChunkManager")]
+script = ExtResource("3_rwk7q")
+ChunkManager = NodePath("../GalaxyClusterChunkManager")
+
+[node name="OverlayUI" type="CanvasLayer" parent="." unique_id=1352842602]
+layer = 10
+
+[node name="ClusterInfoPanel" type="PanelContainer" parent="OverlayUI" unique_id=2051268348 node_paths=PackedStringArray("_chunkManager", "_galaxyManager")]
+visible = false
+script = ExtResource("4_hapya")
+_chunkManager = NodePath("../../UniverseMap/WorldEnvironment/GalaxyClusterChunkManager")
+_galaxyManager = NodePath("../../UniverseMap/WorldEnvironment/GalaxyDotFieldManager")

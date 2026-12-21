@@ -115,6 +115,8 @@ The application currently swaps between two standalone scenes, fully unloading t
 | --- | --- | --- | --- |
 | [`src/shaders/compute_clusters.glsl`](../src/shaders/compute_clusters.glsl) | Compute (GLSL 450) | Generates chunk cluster positions, radii, elongations, and filament-aligned orientations using domain-warped 3D Worley `F1/F3` & `F1/F4` noise. | Implemented |
 | [`src/shaders/compute_filament.glsl`](../src/shaders/compute_filament.glsl) | Compute (GLSL 450) | Standalone 3D filament density field image generator (`rgba16f` `image3D`). | Implemented |
+| [`src/shaders/compute_galaxy_volume_eval.glsl`](../src/shaders/compute_galaxy_volume_eval.glsl) | Compute (GLSL 450) | Pass 1 GPU galaxy volume baker: evaluates Sérsic, Freeman/sech², Lin–Shu spiral, Ferrers bar, triaxial irregular, ridged turbulence, ragged knots, population gradients, Cardelli–Clayton–Mathis reddening, and shared-memory peak reduction. | Implemented |
+| [`src/shaders/compute_galaxy_volume_pack.glsl`](../src/shaders/compute_galaxy_volume_pack.glsl) | Compute (GLSL 450) | Pass 2 GPU packer: normalizes emission against Pass 1 peak, applies gamma-2.2 encoding + fixed-scale dust optical depth, and packs RGBA8 via `packUnorm4x8`. | Implemented |
 | [`src/shaders/galaxy_cluster.gdshader`](../src/shaders/galaxy_cluster.gdshader) | Spatial | Unshaded soft radial-falloff transparent sphere shader for galaxy clusters (`discard` when `COLOR.a <= 0.001`). | Implemented |
 | [`src/shaders/galaxy_dot.gdshader`](../src/shaders/galaxy_dot.gdshader) | Spatial | Unshaded opaque facing-glow shader for 3D galaxy delegate spheres. | Implemented |
 | [`src/shaders/galaxy_volume.gdshader`](../src/shaders/galaxy_volume.gdshader) | Fog | Samples `128³` `ImageTexture3D`; decodes gamma-2.2 optically-thin stellar emission (RGB) and gamma-2.2 physical dust optical depth (A) with smooth edge fade and outer space-gas halo attenuation. | Implemented |
@@ -159,7 +161,7 @@ The application currently swaps between two standalone scenes, fully unloading t
 | Planned Module / File | Target Scale | Purpose | Status |
 | --- | --- | --- | --- |
 | `src/UniverseMap/Presets/*.tres` | All | Serialized `GenerationContext` presets (e.g., standard $\Lambda$CDM, dwarf-rich, high-metallicity, filamentary). | `[PLANNED]` |
-| `src/GalaxyView/GalaxyVolumeCompute.glsl` | Scale 2 | GPU compute port of `GalaxyVolumeGenerator` to enable real-time `256³+` volumetric baking without CPU stall. | `[PLANNED]` |
+| [`src/shaders/compute_galaxy_volume_eval.glsl`](../src/shaders/compute_galaxy_volume_eval.glsl) & [`compute_galaxy_volume_pack.glsl`](../src/shaders/compute_galaxy_volume_pack.glsl) | Scale 2 | Two-pass GLSL 450 compute pipeline for `GalaxyVolumeGenerator` (`RenderingDevice`, with automatic parallel CPU fallback). | Implemented |
 | `StarClusterView/` | Scale 3 | Open/globular star clusters and giant molecular clouds (Plummer/King profiles, Jeans fragmentation, H II ionization bubbles). | `[PLANNED]` |
 | `SystemView/` | Scale 4 | Single/binary/multiple stellar systems, protoplanetary disks, Keplerian orbits, and exoplanet architectures. | `[PLANNED]` |
 | `StellarEvolution/` | Scale 5 | Single-star evolutionary tracks (main sequence → RGB/AGB → WD/NS/BH), HR diagram view, and nucleosynthetic yields. | `[PLANNED]` |
