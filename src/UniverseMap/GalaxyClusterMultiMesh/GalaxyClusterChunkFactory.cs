@@ -57,7 +57,7 @@ public partial class GalaxyClusterChunkFactory : Node3D
             return false;
         }
 
-        RDShaderFile? shaderFile = GD.Load<RDShaderFile>("res://shaders/compute_clusters.glsl");
+        RDShaderFile? shaderFile = GD.Load<RDShaderFile>("res://src/shaders/compute_clusters.glsl");
         if (shaderFile == null)
         {
             GD.PushError("GalaxyClusterChunkFactory: Failed to load compute_clusters.glsl.");

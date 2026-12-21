@@ -112,7 +112,7 @@ public partial class GalaxyViewController : Node3D
             $"{_physicalSizeKpc.X:F1}x{_physicalSizeKpc.Y:F1}x{_physicalSizeKpc.Z:F1} kpc in {_lastGenerationMs:F1} ms."
         );
 
-        Shader? fogShader = GD.Load<Shader>("res://shaders/galaxy_volume.gdshader");
+        Shader? fogShader = GD.Load<Shader>("res://src/shaders/galaxy_volume.gdshader");
         var mat = new ShaderMaterial();
         if (fogShader != null)
         {
@@ -127,7 +127,7 @@ public partial class GalaxyViewController : Node3D
         }
         else
         {
-            GD.PushError("GalaxyViewController: Failed to load res://shaders/galaxy_volume.gdshader");
+            GD.PushError("GalaxyViewController: Failed to load res://src/shaders/galaxy_volume.gdshader");
         }
 
         _fogVolume = new FogVolume

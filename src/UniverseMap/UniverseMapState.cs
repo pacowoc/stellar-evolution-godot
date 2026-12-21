@@ -74,8 +74,8 @@ public sealed record GalaxySceneSnapshot(
 
 public static partial class UniverseMapState
 {
-    public const string ClusterScenePath = "res://UI/control.tscn";
-    public const string GalaxyScenePath = "res://GalaxyView/galaxy_view.tscn";
+    public const string ClusterScenePath = "res://src/UI/control.tscn";
+    public const string GalaxyScenePath = "res://src/GalaxyView/galaxy_view.tscn";
 
     public static GenerationContext ActiveContext { get; set; } = GenerationContext.CreateDefault();
 

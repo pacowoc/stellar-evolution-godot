@@ -195,7 +195,7 @@ public partial class GalaxyDotFieldManager : Node3D
             Rings = 5
         };
 
-        Shader? shader = GD.Load<Shader>("res://shaders/galaxy_dot.gdshader");
+        Shader? shader = GD.Load<Shader>("res://src/shaders/galaxy_dot.gdshader");
         if (shader != null)
         {
             sphereMesh.Material = new ShaderMaterial
@@ -205,7 +205,7 @@ public partial class GalaxyDotFieldManager : Node3D
         }
         else
         {
-            GD.PushError("GalaxyDotFieldManager: Failed to load res://shaders/galaxy_dot.gdshader");
+            GD.PushError("GalaxyDotFieldManager: Failed to load res://src/shaders/galaxy_dot.gdshader");
         }
 
         Aabb initialBounds = new(-Vector3.One * 500.0f, Vector3.One * 1000.0f);

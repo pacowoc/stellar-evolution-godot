@@ -13,8 +13,8 @@
 - **Engine**: Godot 4.8 (`C#`, `Mobile` feature tag in [`project.godot`](../project.godot); volumetric fog uses `256 × 256 × 256` froxels with `use_filter=0`)
 - **Physics**: Jolt Physics (`3d/physics_engine="Jolt Physics"`)
 - **Window / Stretch**: `mode=2`, `window/stretch/mode="canvas_items"`, `window/stretch/aspect="expand"`
-- **Main Scene**: [`UI/control.tscn`](../UI/control.tscn) (`uid://bbfsfr7300r5x`)
-- **Unit Scale (Cluster Level)**: `1` world length unit = `100 Mpc` (defined in [`UI/Utils/AstronomicalUnits.cs`](../UI/Utils/AstronomicalUnits.cs))
+- **Main Scene**: [`src/UI/control.tscn`](../src/UI/control.tscn) (`uid://bbfsfr7300r5x`)
+- **Unit Scale (Cluster Level)**: `1` world length unit = `100 Mpc` (defined in [`src/UI/Utils/AstronomicalUnits.cs`](../src/UI/Utils/AstronomicalUnits.cs))
 
 ### Cosmic Scale Hierarchy
 
@@ -38,22 +38,22 @@ flowchart TD
 
 ## 2. Scene Graph & State Lifecycle
 
-The application currently swaps between two standalone scenes, fully unloading the previous scene and preserving all state/parameters in [`UniverseMap/UniverseMapState.cs`](../UniverseMap/UniverseMapState.cs):
+The application currently swaps between two standalone scenes, fully unloading the previous scene and preserving all state/parameters in [`src/UniverseMap/UniverseMapState.cs`](../src/UniverseMap/UniverseMapState.cs):
 
-### Cluster / Galaxy Map Scene ([`UI/control.tscn`](../UI/control.tscn))
+### Cluster / Galaxy Map Scene ([`src/UI/control.tscn`](../src/UI/control.tscn))
 
 - `SubViewportContainer` (root UI container, `focus_mode = 2`)
   - `UniverseMap` (`SubViewport`)
     - `WorldEnvironment` (volumetric fog enabled, `length = 32.0`)
-      - `Camera3D` ([`UniverseMap/OrbitCamera.cs`](../UniverseMap/OrbitCamera.cs))
-      - `GalaxyClusterChunkManager` ([`UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkManager.cs`](../UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkManager.cs))
-      - `GalaxyDotFieldManager` ([`UniverseMap/GalaxyClusterMultiMesh/GalaxyDotFieldManager.cs`](../UniverseMap/GalaxyClusterMultiMesh/GalaxyDotFieldManager.cs))
+      - `Camera3D` ([`src/UniverseMap/OrbitCamera.cs`](../src/UniverseMap/OrbitCamera.cs))
+      - `GalaxyClusterChunkManager` ([`src/UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkManager.cs`](../src/UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkManager.cs))
+      - `GalaxyDotFieldManager` ([`src/UniverseMap/GalaxyClusterMultiMesh/GalaxyDotFieldManager.cs`](../src/UniverseMap/GalaxyClusterMultiMesh/GalaxyDotFieldManager.cs))
   - `OverlayUI` (`CanvasLayer`, layer `10`)
-    - `ClusterInfoPanel` ([`UI/ClusterInfoPanel.cs`](../UI/ClusterInfoPanel.cs))
+    - `ClusterInfoPanel` ([`src/UI/ClusterInfoPanel.cs`](../src/UI/ClusterInfoPanel.cs))
 
-### Standalone Galaxy View Scene ([`GalaxyView/galaxy_view.tscn`](../GalaxyView/galaxy_view.tscn))
+### Standalone Galaxy View Scene ([`src/GalaxyView/galaxy_view.tscn`](../src/GalaxyView/galaxy_view.tscn))
 
-- `GalaxyView` (`Node3D`, [`GalaxyView/GalaxyViewController.cs`](../GalaxyView/GalaxyViewController.cs))
+- `GalaxyView` (`Node3D`, [`src/GalaxyView/GalaxyViewController.cs`](../src/GalaxyView/GalaxyViewController.cs))
   - Dynamically builds `WorldEnvironment` (ACES Filmic tonemapping, dynamic `VolumetricFogLength`, controlled HDR glow with `GlowBloom = 0.0`)
   - `GalaxyFogVolume` (`FogVolume` with `RenderingServer.FogVolumeShape.Box`, sized proportionally to the fitted 3D physical galaxy dimensions and rotated to its local triaxial `Orientation`)
   - `GalaxyOrbitCamera` (`Camera3D`, orbit + exponential scroll/pinch zoom)
@@ -61,63 +61,63 @@ The application currently swaps between two standalone scenes, fully unloading t
 
 ### Scene-Swap & Persistence Flow
 
-1. Selecting a galaxy and pressing `Enter` creates an immutable `GalaxySceneSnapshot` (via `GalaxySceneSnapshot.FromGalaxy(...)` in [`UniverseMap/UniverseMapState.cs`](../UniverseMap/UniverseMapState.cs)) capturing the galaxy, its `GalaxyStructureParameters`, its mother cluster summary, and a cloned `GenerationContext`.
-2. Camera transform, yaw, pitch, and selection metadata are saved to `UniverseMapState`, and the scene switches to `res://GalaxyView/galaxy_view.tscn`.
-3. Pressing `ESC`, `Backspace`, or clicking `← CLUSTER MAP` returns to `res://UI/control.tscn`, restoring the saved camera state and `GenerationContext`.
+1. Selecting a galaxy and pressing `Enter` creates an immutable `GalaxySceneSnapshot` (via `GalaxySceneSnapshot.FromGalaxy(...)` in [`src/UniverseMap/UniverseMapState.cs`](../src/UniverseMap/UniverseMapState.cs)) capturing the galaxy, its `GalaxyStructureParameters`, its mother cluster summary, and a cloned `GenerationContext`.
+2. Camera transform, yaw, pitch, and selection metadata are saved to `UniverseMapState`, and the scene switches to `res://src/GalaxyView/galaxy_view.tscn`.
+3. Pressing `ESC`, `Backspace`, or clicking `← CLUSTER MAP` returns to `res://src/UI/control.tscn`, restoring the saved camera state and `GenerationContext`.
 
 ---
 
 ## 3. Complete Module & File Inventory
 
-### Universe Map Core (`UniverseMap/`)
+### Universe Map Core (`src/UniverseMap/`)
 
 | File | Responsibility | Status |
 | --- | --- | --- |
-| [`UniverseMap/GenerationContext.cs`](../UniverseMap/GenerationContext.cs) | `[GlobalClass] Resource` centralizing all cosmology, GPU cluster distribution, cluster astrophysics, galaxy population, and streaming limits. Supports Inspector editing, `.tres` presets, and `Clone()`. | Implemented |
-| [`UniverseMap/UniverseMapState.cs`](../UniverseMap/UniverseMapState.cs) | Static cross-scene state store and `GalaxySceneSnapshot` immutable record preserving camera state, active selection, and `GenerationContext` across full scene swaps. | Implemented |
-| [`UniverseMap/OrbitCamera.cs`](../UniverseMap/OrbitCamera.cs) | Smooth orbit/WASD camera with focus-target orientation, slow focused movement, exponential target zoom (enabled at cluster level, disabled without a target or when a galaxy is selected), and session restore. | Implemented |
+| [`src/UniverseMap/GenerationContext.cs`](../src/UniverseMap/GenerationContext.cs) | `[GlobalClass] Resource` centralizing all cosmology, GPU cluster distribution, cluster astrophysics, galaxy population, and streaming limits. Supports Inspector editing, `.tres` presets, and `Clone()`. | Implemented |
+| [`src/UniverseMap/UniverseMapState.cs`](../src/UniverseMap/UniverseMapState.cs) | Static cross-scene state store and `GalaxySceneSnapshot` immutable record preserving camera state, active selection, and `GenerationContext` across full scene swaps. | Implemented |
+| [`src/UniverseMap/OrbitCamera.cs`](../src/UniverseMap/OrbitCamera.cs) | Smooth orbit/WASD camera with focus-target orientation, slow focused movement, exponential target zoom (enabled at cluster level, disabled without a target or when a galaxy is selected), and session restore. | Implemented |
 
-### Galaxy Cluster & Member Galaxy Streaming (`UniverseMap/GalaxyClusterMultiMesh/`)
-
-| File | Responsibility | Status |
-| --- | --- | --- |
-| [`UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkManager.cs`](../UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkManager.cs) | Manages 3D chunk streaming around the camera, dispatches GPU chunk creation via `GalaxyClusterChunkFactory`, handles cluster ray/screen picking, and supports `ApplyContext`. | Implemented |
-| [`UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkFactory.cs`](../UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkFactory.cs) | Compiles and dispatches `res://shaders/compute_clusters.glsl` via Godot's `RenderingDevice` to generate cluster positions, radii, orientations, and elongations on the GPU. | Implemented |
-| [`UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunk.cs`](../UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunk.cs) | Holds a chunk's `GalaxyCluster` list and `MultiMeshInstance3D` proxy spheres; cross-fades clusters to hidden when internal galaxies become visible. | Implemented |
-| [`UniverseMap/GalaxyClusterMultiMesh/GalaxyCluster.cs`](../UniverseMap/GalaxyClusterMultiMesh/GalaxyCluster.cs) | `RefCounted` data model and lazy astrophysical solver producing `GalaxyClusterProperties` (mass, virial radius, age, redshift, metallicity, baryon fractions, $\sigma_v$, $T_X$, $L_X$, richness, dynamical state). | Implemented |
-| [`UniverseMap/GalaxyClusterMultiMesh/Galaxy.cs`](../UniverseMap/GalaxyClusterMultiMesh/Galaxy.cs) | `RefCounted` member galaxy model, cluster population generator (`GenerateForCluster`), `GalaxyStructureParameters` 3D decomposition, and shared `internal static EstimateColorFromAge(...)` color helper. | Implemented |
-| [`UniverseMap/GalaxyClusterMultiMesh/GalaxyDotFieldManager.cs`](../UniverseMap/GalaxyClusterMultiMesh/GalaxyDotFieldManager.cs) | Deterministically populates internal galaxies for the closest visible clusters (rank & frustum hysteresis), renders 3D physical-size delegate spheres (`2 * EffectiveRadiusKpc`), handles galaxy selection, and triggers the swap to Galaxy View on `Enter`. | Implemented |
-| [`UniverseMap/GalaxyClusterMultiMesh/GalaxyIconOverlay.cs`](../UniverseMap/GalaxyClusterMultiMesh/GalaxyIconOverlay.cs) | 2D `CanvasLayer` rendering a procedural `320 × 64` 5-morphology icon atlas (`BCG`, `E`, `S0`, `S`, `Irr`), hover/selected reticles, and `ExponentialTheme` name tags projected from the `SubViewport`. | Implemented |
-
-### Galaxy View (`GalaxyView/`)
+### Galaxy Cluster & Member Galaxy Streaming (`src/UniverseMap/GalaxyClusterMultiMesh/`)
 
 | File | Responsibility | Status |
 | --- | --- | --- |
-| [`GalaxyView/galaxy_view.tscn`](../GalaxyView/galaxy_view.tscn) | Minimal root scene hosting `GalaxyViewController`. | Implemented |
-| [`GalaxyView/GalaxyViewController.cs`](../GalaxyView/GalaxyViewController.cs) | Builds the `WorldEnvironment` (ACES tonemapping, dynamic `VolumetricFogLength`), proportional rotated `FogVolume`, orbit/zoom camera, and `ExponentialTheme` + `MathLabel` HUD. | Implemented |
-| [`GalaxyView/GalaxyVolumeGenerator.cs`](../GalaxyView/GalaxyVolumeGenerator.cs) | Parallel CPU generator producing a tightly fitted anisotropic `128 × 128 × 128` RGBA8 `ImageTexture3D` (RGB = gamma-2.2 optically-thin star emission; A = gamma-2.2 physical dust optical depth) plus `PhysicalSizeKpc` and triaxial `Orientation`. | Implemented |
+| [`src/UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkManager.cs`](../src/UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkManager.cs) | Manages 3D chunk streaming around the camera, dispatches GPU chunk creation via `GalaxyClusterChunkFactory`, handles cluster ray/screen picking, and supports `ApplyContext`. | Implemented |
+| [`src/UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkFactory.cs`](../src/UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkFactory.cs) | Compiles and dispatches `res://src/shaders/compute_clusters.glsl` via Godot's `RenderingDevice` to generate cluster positions, radii, orientations, and elongations on the GPU. | Implemented |
+| [`src/UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunk.cs`](../src/UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunk.cs) | Holds a chunk's `GalaxyCluster` list and `MultiMeshInstance3D` proxy spheres; cross-fades clusters to hidden when internal galaxies become visible. | Implemented |
+| [`src/UniverseMap/GalaxyClusterMultiMesh/GalaxyCluster.cs`](../src/UniverseMap/GalaxyClusterMultiMesh/GalaxyCluster.cs) | `RefCounted` data model and lazy astrophysical solver producing `GalaxyClusterProperties` (mass, virial radius, age, redshift, metallicity, baryon fractions, $\sigma_v$, $T_X$, $L_X$, richness, dynamical state). | Implemented |
+| [`src/UniverseMap/GalaxyClusterMultiMesh/Galaxy.cs`](../src/UniverseMap/GalaxyClusterMultiMesh/Galaxy.cs) | `RefCounted` member galaxy model, cluster population generator (`GenerateForCluster`), `GalaxyStructureParameters` 3D decomposition, and shared `internal static EstimateColorFromAge(...)` color helper. | Implemented |
+| [`src/UniverseMap/GalaxyClusterMultiMesh/GalaxyDotFieldManager.cs`](../src/UniverseMap/GalaxyClusterMultiMesh/GalaxyDotFieldManager.cs) | Deterministically populates internal galaxies for the closest visible clusters (rank & frustum hysteresis), renders 3D physical-size delegate spheres (`2 * EffectiveRadiusKpc`), handles galaxy selection, and triggers the swap to Galaxy View on `Enter`. | Implemented |
+| [`src/UniverseMap/GalaxyClusterMultiMesh/GalaxyIconOverlay.cs`](../src/UniverseMap/GalaxyClusterMultiMesh/GalaxyIconOverlay.cs) | 2D `CanvasLayer` rendering a procedural `320 × 64` 5-morphology icon atlas (`BCG`, `E`, `S0`, `S`, `Irr`), hover/selected reticles, and `ExponentialTheme` name tags projected from the `SubViewport`. | Implemented |
 
-### UI & Utilities (`UI/` and `UI/Utils/`)
+### Galaxy View (`src/GalaxyView/`)
 
 | File | Responsibility | Status |
 | --- | --- | --- |
-| [`UI/control.tscn`](../UI/control.tscn) | Main application scene combining the 3D `UniverseMap` `SubViewport` and `ClusterInfoPanel` overlay. | Implemented |
-| [`UI/ClusterInfoPanel.cs`](../UI/ClusterInfoPanel.cs) | Draggable Exponential Idle-styled inspection panel displaying distance, hero signature, and scientific parameters for the selected cluster or galaxy. | Implemented |
-| [`UI/Utils/ExponentialTheme.cs`](../UI/Utils/ExponentialTheme.cs) | Centralized palette, Computer Modern / LaTeX serif font loader, spacing tokens, `StyleBoxFlat` builders, and widget factories (`CreateLabel`, `CreateMathLabel`, `AddKeyValueRow`, `CreateCloseButton`, `CreateHairlineSeparator`). | Implemented |
-| [`UI/Utils/MathLabel.cs`](../UI/Utils/MathLabel.cs) | Custom `Control` parsing `_x` / `_{...}` subscripts, `^x` / `^{...}` superscripts, and `\_` / `\^` escapes into scaled, baseline-shifted Computer Modern runs. | Implemented |
-| [`UI/Utils/AstronomicalUnits.cs`](../UI/Utils/AstronomicalUnits.cs) | Double-precision IAU/SI constants, `LengthUnit` converters, cluster-unit helpers (`1 u = 100 Mpc`), plain-text formatters, and math-markup formatters (`FormatScientificMath`, `FormatSolarMassMath`, `FormatTemperatureKeVMath`). | Implemented |
-| [`UI/Utils/CelestialNameGenerator.cs`](../UI/Utils/CelestialNameGenerator.cs) | Deterministic Greco-Latin & classical Arabic astronomical name generator with phonotactic filtering and gender-matched qualifiers. | Implemented |
-| [`UI/Utils/DeterministicHash.cs`](../UI/Utils/DeterministicHash.cs) | Cross-platform deterministic 64-bit SplitMix64 mixing and FNV-1a string hashing (replaces `System.HashCode`). | Implemented |
+| [`src/GalaxyView/galaxy_view.tscn`](../src/GalaxyView/galaxy_view.tscn) | Minimal root scene hosting `GalaxyViewController`. | Implemented |
+| [`src/GalaxyView/GalaxyViewController.cs`](../src/GalaxyView/GalaxyViewController.cs) | Builds the `WorldEnvironment` (ACES tonemapping, dynamic `VolumetricFogLength`), proportional rotated `FogVolume`, orbit/zoom camera, and `ExponentialTheme` + `MathLabel` HUD. | Implemented |
+| [`src/GalaxyView/GalaxyVolumeGenerator.cs`](../src/GalaxyView/GalaxyVolumeGenerator.cs) | Parallel CPU generator producing a tightly fitted anisotropic `128 × 128 × 128` RGBA8 `ImageTexture3D` (RGB = gamma-2.2 optically-thin star emission; A = gamma-2.2 physical dust optical depth) plus `PhysicalSizeKpc` and triaxial `Orientation`. | Implemented |
 
-### Shaders (`shaders/`)
+### UI & Utilities (`src/UI/` and `src/UI/Utils/`)
+
+| File | Responsibility | Status |
+| --- | --- | --- |
+| [`src/UI/control.tscn`](../src/UI/control.tscn) | Main application scene combining the 3D `UniverseMap` `SubViewport` and `ClusterInfoPanel` overlay. | Implemented |
+| [`src/UI/ClusterInfoPanel.cs`](../src/UI/ClusterInfoPanel.cs) | Draggable Exponential Idle-styled inspection panel displaying distance, hero signature, and scientific parameters for the selected cluster or galaxy. | Implemented |
+| [`src/UI/Utils/ExponentialTheme.cs`](../src/UI/Utils/ExponentialTheme.cs) | Centralized palette, Computer Modern / LaTeX serif font loader, spacing tokens, `StyleBoxFlat` builders, and widget factories (`CreateLabel`, `CreateMathLabel`, `AddKeyValueRow`, `CreateCloseButton`, `CreateHairlineSeparator`). | Implemented |
+| [`src/UI/Utils/MathLabel.cs`](../src/UI/Utils/MathLabel.cs) | Custom `Control` parsing `_x` / `_{...}` subscripts, `^x` / `^{...}` superscripts, and `\_` / `\^` escapes into scaled, baseline-shifted Computer Modern runs. | Implemented |
+| [`src/UI/Utils/AstronomicalUnits.cs`](../src/UI/Utils/AstronomicalUnits.cs) | Double-precision IAU/SI constants, `LengthUnit` converters, cluster-unit helpers (`1 u = 100 Mpc`), plain-text formatters, and math-markup formatters (`FormatScientificMath`, `FormatSolarMassMath`, `FormatTemperatureKeVMath`). | Implemented |
+| [`src/UI/Utils/CelestialNameGenerator.cs`](../src/UI/Utils/CelestialNameGenerator.cs) | Deterministic Greco-Latin & classical Arabic astronomical name generator with phonotactic filtering and gender-matched qualifiers. | Implemented |
+| [`src/UI/Utils/DeterministicHash.cs`](../src/UI/Utils/DeterministicHash.cs) | Cross-platform deterministic 64-bit SplitMix64 mixing and FNV-1a string hashing (replaces `System.HashCode`). | Implemented |
+
+### Shaders (`src/shaders/`)
 
 | File | Type | Responsibility | Status |
 | --- | --- | --- | --- |
-| [`shaders/compute_clusters.glsl`](../shaders/compute_clusters.glsl) | Compute (GLSL 450) | Generates chunk cluster positions, radii, elongations, and filament-aligned orientations using domain-warped 3D Worley `F1/F3` & `F1/F4` noise. | Implemented |
-| [`shaders/compute_filament.glsl`](../shaders/compute_filament.glsl) | Compute (GLSL 450) | Standalone 3D filament density field image generator (`rgba16f` `image3D`). | Implemented |
-| [`shaders/galaxy_cluster.gdshader`](../shaders/galaxy_cluster.gdshader) | Spatial | Unshaded soft radial-falloff transparent sphere shader for galaxy clusters (`discard` when `COLOR.a <= 0.001`). | Implemented |
-| [`shaders/galaxy_dot.gdshader`](../shaders/galaxy_dot.gdshader) | Spatial | Unshaded opaque facing-glow shader for 3D galaxy delegate spheres. | Implemented |
-| [`shaders/galaxy_volume.gdshader`](../shaders/galaxy_volume.gdshader) | Fog | Samples `128³` `ImageTexture3D`; decodes gamma-2.2 optically-thin stellar emission (RGB) and gamma-2.2 physical dust optical depth (A) with smooth edge fade and outer space-gas halo attenuation. | Implemented |
+| [`src/shaders/compute_clusters.glsl`](../src/shaders/compute_clusters.glsl) | Compute (GLSL 450) | Generates chunk cluster positions, radii, elongations, and filament-aligned orientations using domain-warped 3D Worley `F1/F3` & `F1/F4` noise. | Implemented |
+| [`src/shaders/compute_filament.glsl`](../src/shaders/compute_filament.glsl) | Compute (GLSL 450) | Standalone 3D filament density field image generator (`rgba16f` `image3D`). | Implemented |
+| [`src/shaders/galaxy_cluster.gdshader`](../src/shaders/galaxy_cluster.gdshader) | Spatial | Unshaded soft radial-falloff transparent sphere shader for galaxy clusters (`discard` when `COLOR.a <= 0.001`). | Implemented |
+| [`src/shaders/galaxy_dot.gdshader`](../src/shaders/galaxy_dot.gdshader) | Spatial | Unshaded opaque facing-glow shader for 3D galaxy delegate spheres. | Implemented |
+| [`src/shaders/galaxy_volume.gdshader`](../src/shaders/galaxy_volume.gdshader) | Fog | Samples `128³` `ImageTexture3D`; decodes gamma-2.2 optically-thin stellar emission (RGB) and gamma-2.2 physical dust optical depth (A) with smooth edge fade and outer space-gas halo attenuation. | Implemented |
 
 ---
 
@@ -147,7 +147,7 @@ The application currently swaps between two standalone scenes, fully unloading t
 
 ### 4.4 UI Styling & Math Typography Contract
 
-- **Zero hardcoded colors/fonts in UI code**: All panels, separators, buttons, fonts, and spacing tokens come from [`UI/Utils/ExponentialTheme.cs`](../UI/Utils/ExponentialTheme.cs).
+- **Zero hardcoded colors/fonts in UI code**: All panels, separators, buttons, fonts, and spacing tokens come from [`src/UI/Utils/ExponentialTheme.cs`](../src/UI/Utils/ExponentialTheme.cs).
 - **True subscripts & superscripts**: `MathLabel` parses `_x`, `_{...}`, `^x`, `^{...}` (with `\_` / `\^` escapes). Multi-character scripts **must** be braced (e.g., `N_{gal}`, `R_{200}`, `R_{e,b}`, `10^{10}`).
 
 ---
@@ -158,8 +158,8 @@ The application currently swaps between two standalone scenes, fully unloading t
 
 | Planned Module / File | Target Scale | Purpose | Status |
 | --- | --- | --- | --- |
-| `UniverseMap/Presets/*.tres` | All | Serialized `GenerationContext` presets (e.g., standard $\Lambda$CDM, dwarf-rich, high-metallicity, filamentary). | `[PLANNED]` |
-| `GalaxyView/GalaxyVolumeCompute.glsl` | Scale 2 | GPU compute port of `GalaxyVolumeGenerator` to enable real-time `256³+` volumetric baking without CPU stall. | `[PLANNED]` |
+| `src/UniverseMap/Presets/*.tres` | All | Serialized `GenerationContext` presets (e.g., standard $\Lambda$CDM, dwarf-rich, high-metallicity, filamentary). | `[PLANNED]` |
+| `src/GalaxyView/GalaxyVolumeCompute.glsl` | Scale 2 | GPU compute port of `GalaxyVolumeGenerator` to enable real-time `256³+` volumetric baking without CPU stall. | `[PLANNED]` |
 | `StarClusterView/` | Scale 3 | Open/globular star clusters and giant molecular clouds (Plummer/King profiles, Jeans fragmentation, H II ionization bubbles). | `[PLANNED]` |
 | `SystemView/` | Scale 4 | Single/binary/multiple stellar systems, protoplanetary disks, Keplerian orbits, and exoplanet architectures. | `[PLANNED]` |
 | `StellarEvolution/` | Scale 5 | Single-star evolutionary tracks (main sequence → RGB/AGB → WD/NS/BH), HR diagram view, and nucleosynthetic yields. | `[PLANNED]` |
@@ -167,10 +167,10 @@ The application currently swaps between two standalone scenes, fully unloading t
 
 ### Checklist for Adding a New Cosmic Scale Level
 
-1. Add any shared generation parameters to [`UniverseMap/GenerationContext.cs`](../UniverseMap/GenerationContext.cs) (and update `Clone()` + safe getters).
-2. Derive deterministic seeds solely via [`UI/Utils/DeterministicHash.cs`](../UI/Utils/DeterministicHash.cs) from the parent object's `Seed` + index/cell coordinates.
-3. Add an immutable snapshot record to [`UniverseMap/UniverseMapState.cs`](../UniverseMap/UniverseMapState.cs) to preserve parameters across full scene swaps.
-4. Keep all UI colors, fonts, and spacing in [`UI/Utils/ExponentialTheme.cs`](../UI/Utils/ExponentialTheme.cs) and render formulas with `MathLabel` (bracing multi-char subscripts/superscripts).
+1. Add any shared generation parameters to [`src/UniverseMap/GenerationContext.cs`](../src/UniverseMap/GenerationContext.cs) (and update `Clone()` + safe getters).
+2. Derive deterministic seeds solely via [`src/UI/Utils/DeterministicHash.cs`](../src/UI/Utils/DeterministicHash.cs) from the parent object's `Seed` + index/cell coordinates.
+3. Add an immutable snapshot record to [`src/UniverseMap/UniverseMapState.cs`](../src/UniverseMap/UniverseMapState.cs) to preserve parameters across full scene swaps.
+4. Keep all UI colors, fonts, and spacing in [`src/UI/Utils/ExponentialTheme.cs`](../src/UI/Utils/ExponentialTheme.cs) and render formulas with `MathLabel` (bracing multi-char subscripts/superscripts).
 5. Document new files in **Section 3** of this document and new papers/formulas in [`docs/ASTROPHYSICS_AND_FORMULAS.md`](ASTROPHYSICS_AND_FORMULAS.md).
 
 ### New Module Entry Template

@@ -6,7 +6,7 @@
 
 ## 1. Cosmology & Physical Constants
 
-**Source files**: [`UI/Utils/AstronomicalUnits.cs`](../UI/Utils/AstronomicalUnits.cs), [`UniverseMap/GenerationContext.cs`](../UniverseMap/GenerationContext.cs), [`UniverseMap/GalaxyClusterMultiMesh/GalaxyCluster.cs`](../UniverseMap/GalaxyClusterMultiMesh/GalaxyCluster.cs)
+**Source files**: [`src/UI/Utils/AstronomicalUnits.cs`](../src/UI/Utils/AstronomicalUnits.cs), [`src/UniverseMap/GenerationContext.cs`](../src/UniverseMap/GenerationContext.cs), [`src/UniverseMap/GalaxyClusterMultiMesh/GalaxyCluster.cs`](../src/UniverseMap/GalaxyClusterMultiMesh/GalaxyCluster.cs)
 
 | Constant / Parameter | Value in Code | Reference |
 | --- | --- | --- |
@@ -26,7 +26,7 @@
 
 ## 2. Cosmic Web Filament Field
 
-**Source files**: [`shaders/compute_clusters.glsl`](../shaders/compute_clusters.glsl), [`shaders/compute_filament.glsl`](../shaders/compute_filament.glsl)
+**Source files**: [`src/shaders/compute_clusters.glsl`](../src/shaders/compute_clusters.glsl), [`src/shaders/compute_filament.glsl`](../src/shaders/compute_filament.glsl)
 
 Procedural approximation of the large-scale cosmic web (nodes, filaments, walls, and voids):
 
@@ -41,7 +41,7 @@ Procedural approximation of the large-scale cosmic web (nodes, filaments, walls,
 
 ## 3. Galaxy Cluster Astrophysics
 
-**Source file**: [`UniverseMap/GalaxyClusterMultiMesh/GalaxyCluster.cs`](../UniverseMap/GalaxyClusterMultiMesh/GalaxyCluster.cs)
+**Source file**: [`src/UniverseMap/GalaxyClusterMultiMesh/GalaxyCluster.cs`](../src/UniverseMap/GalaxyClusterMultiMesh/GalaxyCluster.cs)
 
 ### 3.1 Virial Radius & Halo Mass ($R_{200}, M_{200}$)
 
@@ -84,7 +84,7 @@ $$f_{*} = \operatorname{clamp}\!\left(0.022 - 0.006\log_{10} M_{14} + \delta_*,\
 
 ## 4. Member Galaxy Population
 
-**Source file**: [`UniverseMap/GalaxyClusterMultiMesh/Galaxy.cs`](../UniverseMap/GalaxyClusterMultiMesh/Galaxy.cs)
+**Source file**: [`src/UniverseMap/GalaxyClusterMultiMesh/Galaxy.cs`](../src/UniverseMap/GalaxyClusterMultiMesh/Galaxy.cs)
 
 ### 4.1 NFW Radial Profile & Concentration
 
@@ -145,7 +145,7 @@ Converted to sRGB using Tanner Helland's blackbody piecewise-logarithmic approxi
 
 ## 5. Galaxy 3D Internal Structure
 
-**Source files**: [`UniverseMap/GalaxyClusterMultiMesh/Galaxy.cs`](../UniverseMap/GalaxyClusterMultiMesh/Galaxy.cs) (`ComputeStructureParameters`), [`GalaxyView/GalaxyVolumeGenerator.cs`](../GalaxyView/GalaxyVolumeGenerator.cs)
+**Source files**: [`src/UniverseMap/GalaxyClusterMultiMesh/Galaxy.cs`](../src/UniverseMap/GalaxyClusterMultiMesh/Galaxy.cs) (`ComputeStructureParameters`), [`src/GalaxyView/GalaxyVolumeGenerator.cs`](../src/GalaxyView/GalaxyVolumeGenerator.cs)
 
 ### 5.1 Deprojected 3D Sérsic Profile (Bulges, Ellipticals & BCGs)
 
@@ -204,7 +204,7 @@ Modulated by trailing spiral shock compression and 4-octave `RidgedFbm3` fractur
 
 ## 6. Local Stellar Population Gradients & Radiative Transfer
 
-**Source files**: [`GalaxyView/GalaxyVolumeGenerator.cs`](../GalaxyView/GalaxyVolumeGenerator.cs), [`shaders/galaxy_volume.gdshader`](../shaders/galaxy_volume.gdshader)
+**Source files**: [`src/GalaxyView/GalaxyVolumeGenerator.cs`](../src/GalaxyView/GalaxyVolumeGenerator.cs), [`src/shaders/galaxy_volume.gdshader`](../src/shaders/galaxy_volume.gdshader)
 
 | Mechanism | Astrophysical Basis | Implementation |
 | --- | --- | --- |
@@ -222,7 +222,7 @@ Modulated by trailing spiral shock compression and 4-octave `RidgedFbm3` fractur
 
 ## 7. Deterministic Hashing & Nomenclature
 
-**Source files**: [`UI/Utils/DeterministicHash.cs`](../UI/Utils/DeterministicHash.cs), [`UI/Utils/CelestialNameGenerator.cs`](../UI/Utils/CelestialNameGenerator.cs)
+**Source files**: [`src/UI/Utils/DeterministicHash.cs`](../src/UI/Utils/DeterministicHash.cs), [`src/UI/Utils/CelestialNameGenerator.cs`](../src/UI/Utils/CelestialNameGenerator.cs)
 
 - **SplitMix64** (**Steele, Lea & Flood 2014**): 64-bit avalanche mixer with Weyl increment `0x9E3779B97F4A7C15` and multipliers `0xBF58476D1CE4E5B9`, `0x94D049BB133111EB` for platform-independent hashing and independent PRNG streams.
 - **FNV-1a (64-bit)**: Offset basis `0xCBF29CE484222325`, prime `0x100000001B3`, avalanche-mixed via SplitMix64 for string hashing.

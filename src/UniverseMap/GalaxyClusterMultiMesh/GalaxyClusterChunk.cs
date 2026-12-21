@@ -144,7 +144,7 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
 
     private static ShaderMaterial? CreateMaterial(float fadeMax = 6.0f, float fadeStrength = 1.0f)
     {
-        Shader? shader = GD.Load<Shader>("res://shaders/galaxy_cluster.gdshader");
+        Shader? shader = GD.Load<Shader>("res://src/shaders/galaxy_cluster.gdshader");
 
         if (shader == null)
         {

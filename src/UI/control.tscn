@@ -1,9 +1,9 @@
 [gd_scene format=3 uid="uid://bbfsfr7300r5x"]
 
-[ext_resource type="Script" uid="uid://s1ww871uev2u" path="res://UniverseMap/OrbitCamera.cs" id="1_fj5cn"]
-[ext_resource type="Script" uid="uid://coo5infs3lmm5" path="res://UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkManager.cs" id="2_kbped"]
-[ext_resource type="Script" path="res://UI/ClusterInfoPanel.cs" id="3_cluster_info"]
-[ext_resource type="Script" path="res://UniverseMap/GalaxyClusterMultiMesh/GalaxyDotFieldManager.cs" id="4_galaxy_dots"]
+[ext_resource type="Script" uid="uid://s1ww871uev2u" path="res://src/UniverseMap/OrbitCamera.cs" id="1_fj5cn"]
+[ext_resource type="Script" uid="uid://coo5infs3lmm5" path="res://src/UniverseMap/GalaxyClusterMultiMesh/GalaxyClusterChunkManager.cs" id="2_kbped"]
+[ext_resource type="Script" path="res://src/UI/ClusterInfoPanel.cs" id="3_cluster_info"]
+[ext_resource type="Script" path="res://src/UniverseMap/GalaxyClusterMultiMesh/GalaxyDotFieldManager.cs" id="4_galaxy_dots"]
 
 [sub_resource type="Environment" id="Environment_qtu10"]
 volumetric_fog_enabled = true

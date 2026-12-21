@@ -304,7 +304,7 @@ public partial class Galaxy : RefCounted
 
     /// <summary>
     /// Creates a representative spiral galaxy used as a standalone fallback when
-    /// <c>res://GalaxyView/galaxy_view.tscn</c> is opened directly in the editor.
+    /// <c>res://src/GalaxyView/galaxy_view.tscn</c> is opened directly in the editor.
     /// </summary>
     public static Galaxy CreateSampleSpiralGalaxy()
     {
