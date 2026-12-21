@@ -2,6 +2,7 @@
 .godot/
 .import/
 *.translation
+*.uid
 override.cfg
 ~*
 
