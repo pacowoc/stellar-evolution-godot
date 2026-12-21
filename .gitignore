@@ -1,5 +1,59 @@
-# Godot 4+ specific ignores
+# Godot 4+ editor cache & temp files
 .godot/
+.import/
+*.translation
+override.cfg
+~*
+
+# C# / .NET / Mono build artifacts
+.mono/
+data_*/
+mono_crash.*.json
+bin/
+obj/
+*.csproj.old
+*.sln.old
+*.user
+*.suo
+*.pdb
+*.nupkg
+project.assets.json
+
+# Exports, packages & platform builds
+# (Do not ignore *.dll / *.so / *.dylib globally so addons/ native libs stay tracked)
 /android/
 /export/
+/exports/
+/build/
+/builds/
+export_presets.cfg
+*.pck
+*.exe
 *.dmg
+*.app/
+*.ipa
+*.apk
+*.aab
+*.x86_64
+*.arm64
+*.wasm
+*.zip
+*.tar.gz
+
+# IDE & local editor config
+.vscode/
+.vs/
+.idea/
+*.swp
+*.swo
+*.bak
+*.tmp
+
+# OS & log files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+Desktop.ini
+*.log
