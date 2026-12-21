@@ -12,12 +12,8 @@ namespace StellarEvolution.UniverseMap.GalaxyClusterMultiMesh;
 /// </summary>
 public partial class GalaxyClusterChunkManager : Node3D
 {
-    [Export] public int SpawnDistance { get; set; } = 5;
-    [Export] public int DespawnDistance { get; set; } = 6;
+    [Export] public GenerationContext? GenerationContext { get; set; }
     [Export] public Vector3I CenterChunk { get; set; } = Vector3I.Zero;
-    [Export] public float ChunkSize { get; set; } = 1.0f;
-    [Export] public float RegionSize { get; set; } = 100.0f;
-    [Export] public long Seed { get; set; } = 42;
 
     [Export] public bool AutoRefreshOnCenterChange { get; set; } = true;
     [Export] public bool EnablePicking { get; set; } = true;
@@ -27,17 +23,51 @@ public partial class GalaxyClusterChunkManager : Node3D
     [Export] public float DistanceFadeStrength { get; set; } = 1.0f;
     [Export] public Camera3D? TargetCamera { get; set; }
 
+    public GenerationContext Context => GenerationContext ??= CreateInitialContext();
+
+    public int SpawnDistance
+    {
+        get => Context.ChunkSpawnDistance;
+        set => Context.ChunkSpawnDistance = value;
+    }
+
+    public int DespawnDistance
+    {
+        get => Context.ChunkDespawnDistance;
+        set => Context.ChunkDespawnDistance = value;
+    }
+
+    public float ChunkSize
+    {
+        get => Context.GetSafeChunkSize();
+        set => Context.ChunkSize = value;
+    }
+
+    public float RegionSize
+    {
+        get => Context.GetSafeRegionSize();
+        set => Context.RegionSize = value;
+    }
+
+    public long Seed
+    {
+        get => Context.Seed;
+        set => Context.Seed = value;
+    }
+
     [Signal] public delegate void ChunksRefreshedEventHandler();
     [Signal] public delegate void ClusterHoveredEventHandler(GalaxyCluster cluster);
     [Signal] public delegate void ClusterUnhoveredEventHandler();
     [Signal] public delegate void ClusterSelectedEventHandler(GalaxyCluster cluster);
     [Signal] public delegate void SelectionClearedEventHandler();
+    [Signal] public delegate void GenerationContextChangedEventHandler(GenerationContext context);
 
     public static readonly StringName SignalChunksRefreshed = "ChunksRefreshed";
     public static readonly StringName SignalClusterHovered = "ClusterHovered";
     public static readonly StringName SignalClusterUnhovered = "ClusterUnhovered";
     public static readonly StringName SignalClusterSelected = "ClusterSelected";
     public static readonly StringName SignalSelectionCleared = "SelectionCleared";
+    public static readonly StringName SignalGenerationContextChanged = "GenerationContextChanged";
 
     protected GalaxyClusterChunkFactory? _factory;
     protected readonly Dictionary<Vector3I, GalaxyClusterChunk> _activeChunks = [];
@@ -65,13 +95,22 @@ public partial class GalaxyClusterChunkManager : Node3D
             ? _selectedChunk.Clusters[_selectedClusterIndex]
             : null;
 
+    private static GenerationContext CreateInitialContext()
+    {
+        return UniverseMapState.ActiveContext.Clone();
+    }
+
     public override void _Ready()
     {
         InitializeFactory();
 
-        if (Seed == 42 && UniverseMapState.UniverseSeed != 42)
+        if (GenerationContext == null)
         {
-            Seed = UniverseMapState.UniverseSeed;
+            GenerationContext = CreateInitialContext();
+        }
+        else if (GenerationContext.Seed == 42 && UniverseMapState.UniverseSeed != 42)
+        {
+            GenerationContext.Seed = UniverseMapState.UniverseSeed;
         }
 
         // Auto-detect camera if not explicitly assigned
@@ -85,6 +124,79 @@ public partial class GalaxyClusterChunkManager : Node3D
 
         Refresh();
         EnsureGalaxyDotFieldManager();
+
+        if (UniverseMapState.HasSavedClusterState)
+        {
+            CallDeferred(MethodName.RestoreSavedClusterSession);
+        }
+    }
+
+    private void RestoreSavedClusterSession()
+    {
+        if (!UniverseMapState.HasSavedClusterState)
+            return;
+
+        Vector3I chunkCoord = UniverseMapState.SavedMotherClusterChunk;
+        ulong clusterSeed = UniverseMapState.SavedMotherClusterSeed;
+        int galaxyIndex = UniverseMapState.SavedGalaxyIndex;
+
+        GalaxyClusterChunk? chunk = GetChunk(chunkCoord);
+        if (chunk != null && IsInstanceValid(chunk))
+        {
+            int foundIndex = -1;
+            for (int i = 0; i < chunk.Clusters.Count; i++)
+            {
+                if (chunk.Clusters[i].Seed == clusterSeed)
+                {
+                    foundIndex = i;
+                    break;
+                }
+            }
+
+            if (foundIndex >= 0)
+            {
+                _selectedChunk = chunk;
+                _selectedClusterIndex = foundIndex;
+                IsInspectingSelectedCluster = true;
+                RefreshClusterVisual(_selectedChunk, _selectedClusterIndex);
+
+                GalaxyCluster cluster = chunk.Clusters[foundIndex];
+                if (_galaxyDotManager != null && IsInstanceValid(_galaxyDotManager))
+                {
+                    _galaxyDotManager.RestoreSelection(cluster, galaxyIndex);
+                }
+            }
+        }
+
+        UniverseMapState.ClearSavedClusterState();
+    }
+
+    /// <summary>
+    /// Applies a new <see cref="UniverseMap.GenerationContext"/> and regenerates all loaded chunks.
+    /// </summary>
+    public void ApplyContext(GenerationContext context)
+    {
+        GenerationContext = context ?? throw new ArgumentNullException(nameof(context));
+        UniverseMapState.ActiveContext = context;
+        Regenerate();
+    }
+
+    /// <summary>
+    /// Unloads all active chunks and regenerates the universe around the camera using the current <see cref="Context"/>.
+    /// </summary>
+    public void Regenerate()
+    {
+        ClearSelection();
+
+        List<Vector3I> allCoords = [.. _activeChunks.Keys];
+        foreach (Vector3I coord in allCoords)
+        {
+            DespawnChunk(coord);
+        }
+
+        CenterChunk = GetCurrentCameraChunk();
+        Refresh();
+        EmitSignal(SignalGenerationContextChanged, Context);
     }
 
     private void EnsureGalaxyDotFieldManager()
@@ -285,7 +397,7 @@ public partial class GalaxyClusterChunkManager : Node3D
 
         if (TargetCamera is OrbitCamera orbitCamera && IsInstanceValid(orbitCamera))
         {
-            orbitCamera.SetSlowMovementMode(false);
+            orbitCamera.ClearTarget();
         }
 
         if (hadSelection)
@@ -430,9 +542,9 @@ public partial class GalaxyClusterChunkManager : Node3D
     }
 
     /// <summary>
-    /// Instantiates and activates a single chunk at the specified coordinate.
+    /// Instantiates and activates a single chunk at the specified coordinate using <see cref="Context"/>.
     /// </summary>
-    public GalaxyClusterChunk? SpawnChunk(Vector3I chunkCoord, long seed)
+    public GalaxyClusterChunk? SpawnChunk(Vector3I chunkCoord)
     {
         if (_activeChunks.TryGetValue(chunkCoord, out GalaxyClusterChunk? existingChunk))
             return existingChunk;
@@ -440,7 +552,8 @@ public partial class GalaxyClusterChunkManager : Node3D
         if (_factory == null)
             InitializeFactory();
 
-        if (_factory == null || !_factory.EnsureInitialized())
+        GenerationContext ctx = Context;
+        if (_factory == null || !_factory.EnsureInitialized(ctx.GetClampedCellsPerAxis()))
         {
             GD.PushError("GalaxyClusterChunkManager: Factory could not be initialized.");
             return null;
@@ -449,20 +562,27 @@ public partial class GalaxyClusterChunkManager : Node3D
         GalaxyClusterChunk chunk = new(
             _factory,
             chunkCoord,
-            seed,
-            ChunkSize,
-            RegionSize,
-            DespawnDistance * ChunkSize,
+            ctx,
+            ctx.GetSafeChunkDespawnDistance() * ctx.GetSafeChunkSize(),
             DistanceFadeStrength)
         {
             Name = $"Chunk_{chunkCoord.X}_{chunkCoord.Y}_{chunkCoord.Z}"
         };
 
-        chunk.Position = (Vector3)chunkCoord * ChunkSize;
+        chunk.Position = (Vector3)chunkCoord * ctx.GetSafeChunkSize();
         AddChild(chunk);
         _activeChunks[chunkCoord] = chunk;
 
         return chunk;
+    }
+
+    /// <summary>
+    /// Instantiates and activates a single chunk at the specified coordinate.
+    /// </summary>
+    public GalaxyClusterChunk? SpawnChunk(Vector3I chunkCoord, long seed)
+    {
+        Context.Seed = seed;
+        return SpawnChunk(chunkCoord);
     }
 
     /// <summary>

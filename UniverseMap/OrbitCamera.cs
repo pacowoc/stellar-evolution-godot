@@ -29,13 +29,25 @@ public partial class OrbitCamera : Camera3D
     [Export] public float TrackpadScrollSensitivity { get; set; } = 0.35f;
     [Export] public float PinchZoomSensitivity { get; set; } = 4.0f;
     [Export] public float ScrollDamping { get; set; } = 12.0f;
+    [Export] public float TargetZoomRate { get; set; } = 0.35f;
+    [Export] public float MinTargetZoomDistance { get; set; } = 0.0f;
+    [Export] public float MaxTargetZoomDistance { get; set; } = 4.0f;
     [Export] public bool InvertScroll { get; set; } = false;
 
     [ExportGroup("References")]
     [Export] private Control? _viewportControl;
 
+    private const float DefaultNearClip = 0.005f;
+    private const float MinDynamicNearClip = 0.002f;
+
     private float _yaw;
     private float _pitch;
+    private bool _hasTarget = false;
+    private bool _allowTargetZoom = false;
+    private Vector3 _targetWorldPosition = Vector3.Zero;
+    private float _activeTargetMinZoomDistance = 0.0f;
+    private Vector3 _targetRadialDir = Vector3.Back;
+    private float _targetDistance = 0.0f;
     private bool _isFocusingTarget = false;
     private float _targetYaw;
     private float _targetPitch;
@@ -49,11 +61,27 @@ public partial class OrbitCamera : Camera3D
     private Vector2 _mouseDownPos = Vector2.Zero;
     private const float DragThreshold = 5.0f;
     private float _scrollVelocity = 0.0f;
+    private float _targetZoomLogVelocity = 0.0f;
+
+    public bool HasTarget => _hasTarget;
+    public float Yaw => _yaw;
+    public float Pitch => _pitch;
+    public bool IsSlowMovementMode => _isSlowMovementMode;
 
     public override void _Ready()
     {
         _viewportControl?.GrabFocus();
-        Near = Mathf.Min(Near, 0.005f);
+        Near = Mathf.Min(Near, DefaultNearClip);
+
+        if (UniverseMapState.HasSavedClusterState)
+        {
+            Transform = UniverseMapState.SavedCameraTransform;
+            _yaw = UniverseMapState.SavedCameraYaw;
+            _pitch = UniverseMapState.SavedCameraPitch;
+            _isSlowMovementMode = UniverseMapState.SavedCameraSlowMode;
+            ApplyRotation();
+            return;
+        }
 
         Vector3 euler = Transform.Basis.GetEuler(EulerOrder.Yxz);
         float maxPitch = Mathf.DegToRad(Mathf.Clamp(MaxPitchDegrees, 1.0f, 89.9f));
@@ -66,35 +94,100 @@ public partial class OrbitCamera : Camera3D
         Vector3 targetWorldPosition,
         float targetWorldRadius = 0.0f,
         float? distanceMultiplierOverride = null,
-        float? minDistanceOverride = null)
+        float? minDistanceOverride = null,
+        float? minZoomDistanceOverride = null,
+        bool allowTargetZoom = true)
     {
+        SetTarget(targetWorldPosition, minZoomDistanceOverride, allowTargetZoom);
+
         Vector3 toTarget = targetWorldPosition - GlobalPosition;
         Vector3 dir = toTarget.LengthSquared() >= 1e-8f
             ? toTarget.Normalized()
             : -GlobalTransform.Basis.Z.Normalized();
 
-        float maxPitch = Mathf.DegToRad(Mathf.Clamp(MaxPitchDegrees, 1.0f, 89.9f));
-        _targetYaw = Mathf.Atan2(-dir.X, -dir.Z);
-        _targetPitch = Mathf.Clamp(Mathf.Asin(Mathf.Clamp(dir.Y, -1.0f, 1.0f)), -maxPitch, maxPitch);
-        _isFocusingTarget = true;
+        AimAtCurrentTarget();
 
         float distMult = distanceMultiplierOverride ?? FocusDistanceMultiplier;
         float minDist = minDistanceOverride ?? MinFocusDistance;
         float standoff = Mathf.Max(minDist, targetWorldRadius * distMult);
         Vector3 desiredWorldPos = targetWorldPosition - dir * standoff;
-        _targetCameraPosition = GetParent() is Node3D parent3D
-            ? parent3D.ToLocal(desiredWorldPos)
-            : desiredWorldPos;
+        _targetCameraPosition = WorldToParentLocal(desiredWorldPos);
         _isMovingToTarget = true;
         _isSlowMovementMode = true;
         _isLeftMouseDown = false;
         _isLeftDragging = false;
         _scrollVelocity = 0.0f;
+        _targetZoomLogVelocity = 0.0f;
+    }
+
+    public void SetTarget(
+        Vector3 targetWorldPosition,
+        float? minZoomDistanceOverride = null,
+        bool allowTargetZoom = true)
+    {
+        _hasTarget = true;
+        _allowTargetZoom = allowTargetZoom;
+        _targetWorldPosition = targetWorldPosition;
+        TargetPosition = targetWorldPosition;
+        _activeTargetMinZoomDistance = Mathf.Max(0.0f, minZoomDistanceOverride ?? MinTargetZoomDistance);
+        if (!allowTargetZoom)
+        {
+            _targetZoomLogVelocity = 0.0f;
+        }
+
+        Vector3 offset = Position - WorldToParentLocal(targetWorldPosition);
+        float len = offset.Length();
+        if (len >= 1e-6f)
+        {
+            _targetRadialDir = offset / len;
+            _targetDistance = len;
+        }
+        else
+        {
+            _targetRadialDir = Transform.Basis.Z.Normalized();
+            _targetDistance = 0.0f;
+        }
+    }
+
+    public void ClearTarget()
+    {
+        _hasTarget = false;
+        _allowTargetZoom = false;
+        _isFocusingTarget = false;
+        _isMovingToTarget = false;
+        _isSlowMovementMode = false;
+        _targetZoomLogVelocity = 0.0f;
+        Near = DefaultNearClip;
     }
 
     public void SetSlowMovementMode(bool enabled)
     {
         _isSlowMovementMode = enabled;
+    }
+
+    private Vector3 WorldToParentLocal(Vector3 worldPos) =>
+        GetParent() is Node3D parent3D ? parent3D.ToLocal(worldPos) : worldPos;
+
+    private void AimAtCurrentTarget()
+    {
+        Vector3 toTarget = _targetWorldPosition - GlobalPosition;
+        Vector3 dir;
+        if (toTarget.LengthSquared() >= 1e-10f)
+        {
+            dir = toTarget.Normalized();
+        }
+        else
+        {
+            Vector3 worldBack = GetParent() is Node3D parent3D
+                ? (parent3D.GlobalTransform.Basis * _targetRadialDir).Normalized()
+                : _targetRadialDir;
+            dir = worldBack.LengthSquared() >= 1e-8f ? -worldBack : -GlobalTransform.Basis.Z.Normalized();
+        }
+
+        float maxPitch = Mathf.DegToRad(Mathf.Clamp(MaxPitchDegrees, 1.0f, 89.9f));
+        _targetYaw = Mathf.Atan2(-dir.X, -dir.Z);
+        _targetPitch = Mathf.Clamp(Mathf.Asin(Mathf.Clamp(dir.Y, -1.0f, 1.0f)), -maxPitch, maxPitch);
+        _isFocusingTarget = true;
     }
 
     public override void _Process(double delta)
@@ -139,11 +232,82 @@ public partial class OrbitCamera : Camera3D
 
         Vector3 forward = -GlobalTransform.Basis.Z.Normalized();
 
-        if (Mathf.Abs(_scrollVelocity) > 0.0001f)
+        if (_hasTarget)
         {
-            float step = _scrollVelocity * (1.0f - Mathf.Exp(-Mathf.Max(ScrollDamping, 0.01f) * deltaFloat));
-            Position += forward * step;
-            _scrollVelocity -= step;
+            Vector3 targetLocalPos = WorldToParentLocal(_targetWorldPosition);
+            Vector3 offset = Position - targetLocalPos;
+            float offsetLen = offset.Length();
+            if (offsetLen >= 1e-5f)
+            {
+                _targetRadialDir = offset / offsetLen;
+                _targetDistance = offsetLen;
+            }
+
+            if (_allowTargetZoom && Mathf.Abs(_targetZoomLogVelocity) > 1e-5f)
+            {
+                float logStep = Mathf.Clamp(
+                    _targetZoomLogVelocity * (1.0f - Mathf.Exp(-Mathf.Max(ScrollDamping, 0.01f) * deltaFloat)),
+                    -2.0f,
+                    2.0f
+                );
+                _targetZoomLogVelocity -= logStep;
+
+                float minDist = Mathf.Max(0.0f, _activeTargetMinZoomDistance);
+                float maxDist = Mathf.Max(MaxTargetZoomDistance, minDist + 0.01f);
+                if (minDist <= 0.0f)
+                {
+                    if (logStep >= 0.0f)
+                    {
+                        _targetDistance *= Mathf.Exp(-logStep);
+                        if (_targetDistance < 1e-7f)
+                        {
+                            _targetDistance = 0.0f;
+                            _targetZoomLogVelocity = 0.0f;
+                        }
+                    }
+                    else
+                    {
+                        _targetDistance = Mathf.Min(maxDist, Mathf.Max(_targetDistance, 1e-5f) * Mathf.Exp(-logStep));
+                        if (_targetDistance >= maxDist)
+                        {
+                            _targetZoomLogVelocity = 0.0f;
+                        }
+                    }
+                }
+                else
+                {
+                    float excess = _targetDistance - minDist;
+                    if (logStep >= 0.0f)
+                    {
+                        // Zooming in: smooth exponential decay toward asymptote
+                        _targetDistance = minDist + Mathf.Max(0.0f, excess) * Mathf.Exp(-logStep);
+                        if (_targetDistance <= minDist * 1.001f)
+                        {
+                            _targetZoomLogVelocity = 0.0f;
+                        }
+                    }
+                    else
+                    {
+                        // Zooming out: exponential growth away from asymptote (with minimum kick so it never stalls)
+                        float effectiveExcess = Mathf.Max(excess, minDist * 0.25f);
+                        _targetDistance = Mathf.Min(maxDist, minDist + effectiveExcess * Mathf.Exp(-logStep));
+                        if (_targetDistance >= maxDist)
+                        {
+                            _targetZoomLogVelocity = 0.0f;
+                        }
+                    }
+                }
+
+                Position = targetLocalPos + _targetRadialDir * _targetDistance;
+            }
+            else
+            {
+                _targetZoomLogVelocity = 0.0f;
+            }
+            _scrollVelocity = 0.0f;
+
+            float effectiveDist = Mathf.Max(_targetDistance, offsetLen);
+            Near = Mathf.Clamp(effectiveDist * 0.1f, MinDynamicNearClip, DefaultNearClip);
         }
         else
         {
@@ -183,6 +347,7 @@ public partial class OrbitCamera : Camera3D
         if (moveInput.LengthSquared() > 0.0001f)
         {
             _isMovingToTarget = false;
+            _targetZoomLogVelocity = 0.0f;
             Position += moveInput.Normalized() * currentSpeed * deltaFloat;
         }
     }
@@ -247,6 +412,7 @@ public partial class OrbitCamera : Camera3D
             {
                 _isFocusingTarget = false;
                 _isMovingToTarget = false;
+                _targetZoomLogVelocity = 0.0f;
                 float maxPitch = Mathf.DegToRad(Mathf.Clamp(MaxPitchDegrees, 1.0f, 89.9f));
                 _yaw = Mathf.Wrap(_yaw + mouseMotion.Relative.X * MouseSensitivity, -Mathf.Pi, Mathf.Pi);
                 _pitch = Mathf.Clamp(_pitch + mouseMotion.Relative.Y * MouseSensitivity, -maxPitch, maxPitch);
@@ -280,11 +446,34 @@ public partial class OrbitCamera : Camera3D
         return modeMult;
     }
 
+    private float GetZoomModifierMultiplier()
+    {
+        if (Input.IsKeyPressed(Key.Shift))
+            return FastMoveMultiplier;
+        if (Input.IsKeyPressed(Key.Ctrl) || Input.IsKeyPressed(Key.Alt))
+            return SlowMoveMultiplier;
+        return 1.0f;
+    }
+
     private void AddScrollDelta(float amount)
     {
-        _isMovingToTarget = false;
+        if (!_hasTarget || !_allowTargetZoom)
+            return;
+
         float sign = InvertScroll ? -1.0f : 1.0f;
-        _scrollVelocity += amount * sign * GetSpeedMultiplier();
+        float signedAmount = amount * sign;
+        float minDist = Mathf.Max(0.0f, _activeTargetMinZoomDistance);
+        float maxDist = Mathf.Max(MaxTargetZoomDistance, minDist + 0.01f);
+        if (signedAmount < 0.0f && _targetDistance >= maxDist)
+        {
+            _targetZoomLogVelocity = 0.0f;
+            return;
+        }
+
+        _isMovingToTarget = false;
+        AimAtCurrentTarget();
+        _scrollVelocity = 0.0f;
+        _targetZoomLogVelocity += signedAmount * TargetZoomRate * GetZoomModifierMultiplier();
     }
 
     private void ApplyRotation()

@@ -1,6 +1,7 @@
 using System;
 using Godot;
 using StellarEvolution.UI.Utils;
+using StellarEvolution.UniverseMap;
 using StellarEvolution.UniverseMap.GalaxyClusterMultiMesh;
 
 namespace StellarEvolution.UI;
@@ -19,32 +20,32 @@ public partial class ClusterInfoPanel : PanelContainer
     private Label _nameLabel = null!;
     private Label _distanceHeroLabel = null!;
     private Label _distanceSubLabel = null!;
-    private Label _signatureLabel = null!;
+    private MathLabel _signatureLabel = null!;
     private Label _idLabel = null!;
     private Label _footerLabel = null!;
 
     private VBoxContainer _clusterBody = null!;
-    private Label _compositionValue = null!;
-    private Label _formationZValue = null!;
-    private Label _feHValue = null!;
-    private Label _sigmaValue = null!;
-    private Label _icmTempValue = null!;
-    private Label _xrayLumValue = null!;
-    private Label _richnessValue = null!;
-    private Label _radiusValue = null!;
-    private Label _elongationValue = null!;
-    private Label _volumeValue = null!;
-    private Label _chunkCellValue = null!;
-    private Label _worldPosValue = null!;
+    private MathLabel _compositionValue = null!;
+    private MathLabel _formationZValue = null!;
+    private MathLabel _feHValue = null!;
+    private MathLabel _sigmaValue = null!;
+    private MathLabel _icmTempValue = null!;
+    private MathLabel _xrayLumValue = null!;
+    private MathLabel _richnessValue = null!;
+    private MathLabel _radiusValue = null!;
+    private MathLabel _elongationValue = null!;
+    private MathLabel _volumeValue = null!;
+    private MathLabel _chunkCellValue = null!;
+    private MathLabel _worldPosValue = null!;
 
     private VBoxContainer _galaxyBody = null!;
-    private Label _galaxyColorValue = null!;
-    private Label _galaxyFeHValue = null!;
-    private Label _galaxySfrValue = null!;
-    private Label _galaxyEffRadiusValue = null!;
-    private Label _galaxySpeedValue = null!;
-    private Label _galaxyClusterRadiusValue = null!;
-    private Label _galaxyMotherValue = null!;
+    private MathLabel _galaxyColorValue = null!;
+    private MathLabel _galaxyFeHValue = null!;
+    private MathLabel _galaxySfrValue = null!;
+    private MathLabel _galaxyEffRadiusValue = null!;
+    private MathLabel _galaxySpeedValue = null!;
+    private MathLabel _galaxyClusterRadiusValue = null!;
+    private MathLabel _galaxyMotherValue = null!;
 
     private GalaxyCluster? _selectedCluster;
     private Galaxy? _selectedGalaxy;
@@ -87,6 +88,7 @@ public partial class ClusterInfoPanel : PanelContainer
         if (_chunkManager != null)
         {
             _chunkManager.ClusterSelected += ShowCluster;
+            _chunkManager.GenerationContextChanged += OnGenerationContextChanged;
         }
         else
         {
@@ -129,6 +131,7 @@ public partial class ClusterInfoPanel : PanelContainer
         if (_chunkManager != null && IsInstanceValid(_chunkManager))
         {
             _chunkManager.ClusterSelected -= ShowCluster;
+            _chunkManager.GenerationContextChanged -= OnGenerationContextChanged;
         }
 
         if (_galaxyManagerConnected && _galaxyManager != null && IsInstanceValid(_galaxyManager))
@@ -322,16 +325,30 @@ public partial class ClusterInfoPanel : PanelContainer
         _activeTween = null;
     }
 
+    private void OnGenerationContextChanged(GenerationContext context)
+    {
+        if (Visible)
+        {
+            HidePanel();
+        }
+        else
+        {
+            _selectedCluster = null;
+            _selectedGalaxy = null;
+        }
+    }
+
     private void PopulateClusterFields(GalaxyCluster cluster)
     {
         _clusterBody.Visible = true;
         _galaxyBody.Visible = false;
 
-        float regionSize = _chunkManager?.RegionSize ?? GalaxyClusterChunk.DefaultRegionSize;
-        float chunkSize = _chunkManager?.ChunkSize ?? GalaxyClusterChunk.DefaultChunkSize;
-        GalaxyClusterProperties p = cluster.GetProperties(regionSize);
+        GenerationContext ctx = _chunkManager?.Context ?? cluster.Context;
+        float regionSize = ctx.GetSafeRegionSize();
+        float chunkSize = ctx.GetSafeChunkSize();
+        GalaxyClusterProperties p = cluster.GetProperties(ctx);
 
-        double radiusMpc = AstronomicalUnits.ClusterUnitsToMpc(cluster.Radius / Mathf.Max(regionSize, 0.0001f));
+        double radiusMpc = AstronomicalUnits.ClusterUnitsToMpc(cluster.Radius / regionSize);
         double majorAxisMpc = radiusMpc * cluster.Elongation;
         double volumeMpc3 = (4.0 / 3.0) * Math.PI * radiusMpc * radiusMpc * majorAxisMpc;
         Vector3 worldPos = cluster.GetWorldPosition(chunkSize);
@@ -339,7 +356,7 @@ public partial class ClusterInfoPanel : PanelContainer
         _classLabel.Text = $"{p.Classification}  \u00b7  {p.DynamicalState}";
         _nameLabel.Text = cluster.Name;
         _signatureLabel.Text =
-            $"M = {AstronomicalUnits.FormatSolarMass(p.MassSolar, 2)}  \u00b7  t = {p.AgeGyr:F2} Gyr  \u00b7  Z = {p.MetallicitySolar:F2} Z\u2609";
+            $"M = {AstronomicalUnits.FormatSolarMassMath(p.MassSolar, 2)}  \u00b7  t = {p.AgeGyr:F2} Gyr  \u00b7  Z = {p.MetallicitySolar:F2} Z_\u2609";
         _idLabel.Text = $"id = 0x{cluster.Seed:X16}";
 
         _compositionValue.Text =
@@ -347,8 +364,8 @@ public partial class ClusterInfoPanel : PanelContainer
         _formationZValue.Text = $"{p.FormationRedshift:F2}";
         _feHValue.Text = $"{p.MetallicityFeH:+0.00;-0.00} dex";
         _sigmaValue.Text = $"{p.VelocityDispersionKmS:F0} km/s";
-        _icmTempValue.Text = AstronomicalUnits.FormatTemperatureKeV(p.IcmTemperatureKeV);
-        _xrayLumValue.Text = $"{AstronomicalUnits.FormatScientific(p.XRayLuminosityErgS, 2)} erg/s";
+        _icmTempValue.Text = AstronomicalUnits.FormatTemperatureKeVMath(p.IcmTemperatureKeV);
+        _xrayLumValue.Text = $"{AstronomicalUnits.FormatScientificMath(p.XRayLuminosityErgS, 2)} erg/s";
         _richnessValue.Text = $"~{p.EstimatedGalaxyCount:N0}";
 
         _radiusValue.Text =
@@ -356,8 +373,8 @@ public partial class ClusterInfoPanel : PanelContainer
         _elongationValue.Text =
             $"{cluster.Elongation:F2}  (a = {AstronomicalUnits.FormatParsecScale(majorAxisMpc, 2)})";
         _volumeValue.Text = volumeMpc3 >= 10_000.0
-            ? $"{AstronomicalUnits.FormatScientific(volumeMpc3, 2)} Mpc\u00b3"
-            : $"{volumeMpc3:F2} Mpc\u00b3";
+            ? $"{AstronomicalUnits.FormatScientificMath(volumeMpc3, 2)} Mpc^3"
+            : $"{volumeMpc3:F2} Mpc^3";
         _chunkCellValue.Text =
             $"({cluster.Chunk.X}, {cluster.Chunk.Y}, {cluster.Chunk.Z})  \u00b7  ({cluster.Location.X}, {cluster.Location.Y}, {cluster.Location.Z})";
         _worldPosValue.Text = AstronomicalUnits.FormatVectorMpc(AstronomicalUnits.ClusterUnitsToMpc(worldPos), 1);
@@ -371,26 +388,27 @@ public partial class ClusterInfoPanel : PanelContainer
         _clusterBody.Visible = false;
         _galaxyBody.Visible = true;
 
-        float regionSize = _chunkManager?.RegionSize ?? GalaxyClusterChunk.DefaultRegionSize;
+        GenerationContext ctx = _chunkManager?.Context ?? galaxy.MotherCluster.Context;
+        float regionSize = ctx.GetSafeRegionSize();
         double clusterRadiusMpc = AstronomicalUnits.ClusterUnitsToMpc(galaxy.LocalOffsetWorldUnits.Length());
         double r200Pct = galaxy.NormalizedClusterRadius * 100.0;
 
         _classLabel.Text = $"{galaxy.Morphology.ToUpperInvariant()}  \u00b7  {galaxy.MotherCluster.Name.ToUpperInvariant()}";
         _nameLabel.Text = galaxy.Name;
         _signatureLabel.Text =
-            $"M\u2605 = {AstronomicalUnits.FormatSolarMass(galaxy.StellarMassSolar, 2)}  \u00b7  t = {galaxy.AgeGyr:F2} Gyr  \u00b7  Z = {galaxy.MetallicitySolar:F2} Z\u2609";
+            $"M_\u2605 = {AstronomicalUnits.FormatSolarMassMath(galaxy.StellarMassSolar, 2)}  \u00b7  t = {galaxy.AgeGyr:F2} Gyr  \u00b7  Z = {galaxy.MetallicitySolar:F2} Z_\u2609";
         _idLabel.Text = $"id = 0x{galaxy.Seed:X16}";
 
         _galaxyColorValue.Text = $"\u25cf  B\u2212V {galaxy.ColorIndexBV:F2}  ({galaxy.EffectiveTemperatureK:F0} K)";
         _galaxyColorValue.AddThemeColorOverride("font_color", galaxy.AverageColor);
         _galaxyFeHValue.Text = $"{galaxy.MetallicityFeH:+0.00;-0.00} dex";
         _galaxySfrValue.Text = galaxy.StarFormationRate < 0.1
-            ? $"{galaxy.StarFormationRate:F3} M\u2609/yr"
-            : $"{galaxy.StarFormationRate:F2} M\u2609/yr";
+            ? $"{galaxy.StarFormationRate:F3} M_\u2609/yr"
+            : $"{galaxy.StarFormationRate:F2} M_\u2609/yr";
         _galaxyEffRadiusValue.Text = $"{galaxy.EffectiveRadiusKpc:F2} kpc";
         _galaxySpeedValue.Text = $"{galaxy.PeculiarSpeedKmS:F0} km/s";
         _galaxyClusterRadiusValue.Text =
-            $"{AstronomicalUnits.FormatParsecScale(clusterRadiusMpc, 2)} ({r200Pct:F0}% R200)";
+            $"{AstronomicalUnits.FormatParsecScale(clusterRadiusMpc, 2)} ({r200Pct:F0}% R_{{200}})";
         _galaxyMotherValue.Text = galaxy.MotherCluster.Name;
 
         // Keep parameter used warning-free if needed
@@ -404,7 +422,7 @@ public partial class ClusterInfoPanel : PanelContainer
     {
         if (_selectedGalaxy != null)
         {
-            _footerLabel.Text = "BACKSPACE for cluster  \u00b7  ESC to close  \u00b7  drag header";
+            _footerLabel.Text = "ENTER to enter galaxy  \u00b7  BACKSPACE for cluster  \u00b7  ESC to close";
         }
         else
         {
@@ -422,7 +440,8 @@ public partial class ClusterInfoPanel : PanelContainer
 
         if (camera != null && IsInstanceValid(camera))
         {
-            float chunkSize = _chunkManager?.ChunkSize ?? GalaxyClusterChunk.DefaultChunkSize;
+            GenerationContext ctx = _chunkManager?.Context ?? _selectedCluster?.Context ?? _selectedGalaxy?.MotherCluster.Context ?? GenerationContext.Default;
+            float chunkSize = ctx.GetSafeChunkSize();
             Vector3 worldPos;
 
             if (_selectedGalaxy != null)
@@ -538,7 +557,7 @@ public partial class ClusterInfoPanel : PanelContainer
 
         insetVBox.AddChild(ExponentialTheme.CreateHairlineSeparator());
 
-        _signatureLabel = ExponentialTheme.CreateLabel(
+        _signatureLabel = ExponentialTheme.CreateMathLabel(
             "",
             ExponentialTheme.FontSizeFormula,
             ExponentialTheme.TextPrimary,
@@ -572,7 +591,7 @@ public partial class ClusterInfoPanel : PanelContainer
         _sigmaValue = ExponentialTheme.AddKeyValueRow(astroBox, "Velocity Disp.  \u03c3_v");
         _icmTempValue = ExponentialTheme.AddKeyValueRow(astroBox, "ICM Temp.  T_X");
         _xrayLumValue = ExponentialTheme.AddKeyValueRow(astroBox, "X-Ray Lum.  L_X");
-        _richnessValue = ExponentialTheme.AddKeyValueRow(astroBox, "Richness  N_gal");
+        _richnessValue = ExponentialTheme.AddKeyValueRow(astroBox, "Richness  N_{gal}");
 
         _clusterBody.AddChild(ExponentialTheme.CreateHairlineSeparator());
 
@@ -580,7 +599,7 @@ public partial class ClusterInfoPanel : PanelContainer
         spatialBox.AddThemeConstantOverride("separation", ExponentialTheme.RowSeparation);
         _clusterBody.AddChild(spatialBox);
 
-        _radiusValue = ExponentialTheme.AddKeyValueRow(spatialBox, "Radius  r / R200");
+        _radiusValue = ExponentialTheme.AddKeyValueRow(spatialBox, "Radius  r / R_{200}");
         _elongationValue = ExponentialTheme.AddKeyValueRow(spatialBox, "Elongation  \u03b5");
         _volumeValue = ExponentialTheme.AddKeyValueRow(spatialBox, "Volume  V");
         _chunkCellValue = ExponentialTheme.AddKeyValueRow(spatialBox, "Chunk / Cell");

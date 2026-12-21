@@ -1,0 +1,1347 @@
+using System;
+using System.Diagnostics;
+using System.Threading.Tasks;
+using Godot;
+using StellarEvolution.UI.Utils;
+using StellarEvolution.UniverseMap;
+using StellarEvolution.UniverseMap.GalaxyClusterMultiMesh;
+
+namespace StellarEvolution.GalaxyView;
+
+/// <summary>
+/// Generates a 128x128x128 RGBA8 <see cref="ImageTexture3D"/> encoding a galaxy's 3D
+/// luminous emission (RGB) and optical density (A) from peer-reviewed analytic profiles:
+/// Prugniel &amp; Simien (1997) / Lima Neto et al. (1999) Sérsic bulge/elliptical,
+/// Freeman (1970) / van der Kruit &amp; Searle (1981) / Kregel et al. (2002) sech² disk,
+/// Lin &amp; Shu (1964) / Seigar et al. (2008) logarithmic spiral arms,
+/// Ferrers (1877) / Erwin (2018) stellar bar, Xilouris et al. (1999) midplane dust lane,
+/// Cardelli, Clayton &amp; Mathis (1989) wavelength-dependent dust reddening,
+/// González Delgado et al. (2015) / La Barbera et al. (2012) radial age &amp; metallicity gradients,
+/// Yoachim &amp; Dalcanton (2006) vertical thin/thick disk population gradient,
+/// Roychowdhury et al. (2010, 2013) / Sánchez-Janssen et al. (2010) triaxial puffy irregulars,
+/// and Elmegreen et al. (2007) clumpy star-forming knots.
+/// </summary>
+public static class GalaxyVolumeGenerator
+{
+    public const int Resolution = 128;
+    private const int CoarseRes = 32;
+
+    public readonly record struct GeneratedGalaxyVolume(
+        ImageTexture3D Texture,
+        Vector3 PhysicalSizeKpc,
+        Basis Orientation,
+        double ElapsedMs
+    );
+
+    private readonly struct ClumpKnot
+    {
+        public readonly float X, Y, Z;
+        public readonly float Sigma;
+        public readonly float InvTwoSigmaSq;
+        public readonly float Weight;
+        public readonly float ColR, ColG, ColB;
+
+        public ClumpKnot(float x, float y, float z, float sigma, float weight, float colR, float colG, float colB)
+        {
+            X = x;
+            Y = y;
+            Z = z;
+            Sigma = sigma;
+            InvTwoSigmaSq = 0.5f / Math.Max(sigma * sigma, 1e-4f);
+            Weight = weight;
+            ColR = colR;
+            ColG = colG;
+            ColB = colB;
+        }
+    }
+
+    private readonly struct EvalParams
+    {
+        public readonly bool IsIrregular;
+        public readonly bool HasDisk;
+        public readonly bool HasBar;
+
+        public readonly float BToT;
+        public readonly float DiskWeight;
+        public readonly float InvSersicN;
+        public readonly float SersicBn;
+        public readonly float SersicPn;
+        public readonly float BulgeRe;
+        public readonly float BulgeSoftSq;
+        public readonly float InvQ;
+        public readonly float InvS;
+        public readonly float BulgeAmp;
+        public readonly float BulgeMaxRaw;
+
+        public readonly float HR;
+        public readonly float InvHR;
+        public readonly float Z0;
+        public readonly float TruncR;
+        public readonly float TruncWidth;
+
+        public readonly int ArmCount;
+        public readonly float ArmAmp;
+        public readonly float ArmPhase;
+        public readonly float CotPitch;
+        public readonly float ArmRefR;
+
+        public readonly float BarFrac;
+        public readonly float InvBarA;
+        public readonly float InvBarB;
+        public readonly float InvBarC;
+        public readonly float CosBar;
+        public readonly float SinBar;
+
+        public readonly float InvDustHR;
+        public readonly float InvDustZ0;
+        public readonly float DustTau;
+
+        public readonly float Clumpiness;
+
+        public readonly float IrrScale;
+        public readonly float IrrCoreU;
+        public readonly float IrrAmp;
+        public readonly float IrrWarpFreq;
+        public readonly float IrrCloudFreq;
+        public readonly float IrrDustFreq;
+        public readonly float LobeX;
+        public readonly float LobeY;
+        public readonly float LobeZ;
+        public readonly float LobeInvScale;
+        public readonly float LobeWeight;
+
+        public readonly float CoreOldR, CoreOldG, CoreOldB;
+        public readonly float OuterHaloR, OuterHaloG, OuterHaloB;
+        public readonly float InterArmR, InterArmG, InterArmB;
+        public readonly float YoungDiskR, YoungDiskG, YoungDiskB;
+        public readonly float SfActivity;
+        public readonly uint NoiseSeed;
+
+        public EvalParams(
+            bool isIrregular,
+            bool hasDisk,
+            bool hasBar,
+            float bToT,
+            float diskWeight,
+            float invSersicN,
+            float sersicBn,
+            float sersicPn,
+            float bulgeRe,
+            float bulgeSoftSq,
+            float invQ,
+            float invS,
+            float bulgeAmp,
+            float bulgeMaxRaw,
+            float hR,
+            float invHR,
+            float z0,
+            float truncR,
+            float truncWidth,
+            int armCount,
+            float armAmp,
+            float armPhase,
+            float cotPitch,
+            float armRefR,
+            float barFrac,
+            float invBarA,
+            float invBarB,
+            float invBarC,
+            float cosBar,
+            float sinBar,
+            float invDustHR,
+            float invDustZ0,
+            float dustTau,
+            float clumpiness,
+            float irrScale,
+            float irrCoreU,
+            float irrAmp,
+            float irrWarpFreq,
+            float irrCloudFreq,
+            float irrDustFreq,
+            float lobeX,
+            float lobeY,
+            float lobeZ,
+            float lobeInvScale,
+            float lobeWeight,
+            float coreOldR, float coreOldG, float coreOldB,
+            float outerHaloR, float outerHaloG, float outerHaloB,
+            float interArmR, float interArmG, float interArmB,
+            float youngDiskR, float youngDiskG, float youngDiskB,
+            float sfActivity,
+            uint noiseSeed)
+        {
+            IsIrregular = isIrregular;
+            HasDisk = hasDisk;
+            HasBar = hasBar;
+            BToT = bToT;
+            DiskWeight = diskWeight;
+            InvSersicN = invSersicN;
+            SersicBn = sersicBn;
+            SersicPn = sersicPn;
+            BulgeRe = bulgeRe;
+            BulgeSoftSq = bulgeSoftSq;
+            InvQ = invQ;
+            InvS = invS;
+            BulgeAmp = bulgeAmp;
+            BulgeMaxRaw = bulgeMaxRaw;
+            HR = hR;
+            InvHR = invHR;
+            Z0 = z0;
+            TruncR = truncR;
+            TruncWidth = truncWidth;
+            ArmCount = armCount;
+            ArmAmp = armAmp;
+            ArmPhase = armPhase;
+            CotPitch = cotPitch;
+            ArmRefR = armRefR;
+            BarFrac = barFrac;
+            InvBarA = invBarA;
+            InvBarB = invBarB;
+            InvBarC = invBarC;
+            CosBar = cosBar;
+            SinBar = sinBar;
+            InvDustHR = invDustHR;
+            InvDustZ0 = invDustZ0;
+            DustTau = dustTau;
+            Clumpiness = clumpiness;
+            IrrScale = irrScale;
+            IrrCoreU = irrCoreU;
+            IrrAmp = irrAmp;
+            IrrWarpFreq = irrWarpFreq;
+            IrrCloudFreq = irrCloudFreq;
+            IrrDustFreq = irrDustFreq;
+            LobeX = lobeX;
+            LobeY = lobeY;
+            LobeZ = lobeZ;
+            LobeInvScale = lobeInvScale;
+            LobeWeight = lobeWeight;
+            CoreOldR = coreOldR;
+            CoreOldG = coreOldG;
+            CoreOldB = coreOldB;
+            OuterHaloR = outerHaloR;
+            OuterHaloG = outerHaloG;
+            OuterHaloB = outerHaloB;
+            InterArmR = interArmR;
+            InterArmG = interArmG;
+            InterArmB = interArmB;
+            YoungDiskR = youngDiskR;
+            YoungDiskG = youngDiskG;
+            YoungDiskB = youngDiskB;
+            SfActivity = sfActivity;
+            NoiseSeed = noiseSeed;
+        }
+    }
+
+    public static GeneratedGalaxyVolume Generate(GalaxySceneSnapshot snapshot)
+    {
+        var sw = Stopwatch.StartNew();
+        GalaxyStructureParameters s = snapshot.Structure;
+        const int res = Resolution;
+        int slicePixels = res * res;
+        int totalVoxels = res * slicePixels;
+
+        float bToT = (float)Math.Clamp(s.BulgeToTotal, 0.0, 1.0);
+        float diskWeight = 1.0f - bToT;
+        float sersicN = (float)Math.Max(s.SersicIndex, 0.5);
+        float invSersicN = 1.0f / sersicN;
+        float sersicBn = (float)s.SersicBn;
+        float sersicPn = (float)s.SersicPn;
+        float bulgeRe = (float)Math.Max(s.BulgeEffectiveRadiusKpc, 0.1);
+        float bulgeSoftSq = (0.045f * bulgeRe) * (0.045f * bulgeRe);
+        float invQ = 1.0f / (float)Math.Max(s.AxisRatioQ, 0.2);
+        float invS = 1.0f / (float)Math.Max(s.AxisRatioS, 0.2);
+
+        // Normalize Sérsic amplitude at m = R_e with realistic ~8:1 core-to-R_e contrast
+        float bulgeRef = MathF.Exp(-sersicBn);
+        float bulgeAmp = bToT * 0.95f / Math.Max(bulgeRef, 1e-6f);
+        // Preserve steep inner-core peak so outer Sérsic halos fall off to space-gas levels
+        float bulgeMaxRaw = bToT * 7.5f;
+
+        float hR = (float)Math.Max(s.DiskScaleLengthKpc, 0.05);
+        float invHR = 1.0f / hR;
+        float z0 = (float)Math.Max(s.DiskScaleHeightKpc, 0.02);
+        float invZ0 = 1.0f / z0;
+        float truncR = (float)Math.Max(s.DiskTruncationRadiusKpc, hR * 2.5f);
+        float truncWidth = Math.Max(0.45f * hR, 0.25f);
+        bool isIrregular = snapshot.Morphology == "Irregular (Irr)";
+        bool hasDisk = !isIrregular && diskWeight > 0.01f && s.DiskScaleLengthKpc > 0.01;
+
+        int armCount = s.SpiralArmCount;
+        float armAmp = (float)s.SpiralArmAmplitude;
+        float armPhase = (float)s.SpiralPhaseOffsetRad;
+        float cotPitch = armCount > 0
+            ? 1.0f / MathF.Tan(Math.Clamp((float)s.SpiralPitchAngleDeg, 5.0f, 45.0f) * (MathF.PI / 180.0f))
+            : 0.0f;
+        float armRefR = Math.Max(0.22f * hR, 0.15f);
+
+        bool hasBar = s.HasBar && s.BarHalfLengthKpc > 0.05 && s.BarFraction > 0.001;
+        float barFrac = (float)s.BarFraction;
+        float barA = (float)Math.Max(s.BarHalfLengthKpc, 0.1);
+        float barB = barA * 0.30f;
+        float barC = barA * 0.16f;
+        float invBarA = 1.0f / barA;
+        float invBarB = 1.0f / barB;
+        float invBarC = 1.0f / barC;
+        float cosBar = MathF.Cos(-(float)s.BarAngleRad);
+        float sinBar = MathF.Sin(-(float)s.BarAngleRad);
+
+        float dustHR = (float)Math.Max(s.DustScaleLengthKpc, 0.05);
+        float invDustHR = 1.0f / dustHR;
+        float dustZ0 = (float)Math.Max(s.DustScaleHeightKpc, 0.015);
+        float invDustZ0 = 1.0f / dustZ0;
+        float dustTau = (float)Math.Max(s.DustOpticalDepth, 0.0);
+
+        float clumpiness = (float)Math.Clamp(s.Clumpiness, 0.0, 1.0);
+        float axisQ = (float)Math.Max(s.AxisRatioQ, 0.2);
+        float axisS = (float)Math.Max(s.AxisRatioS, 0.2);
+
+        // Deterministic 3D orientation and asymmetric secondary lobe for triaxial irregulars.
+        // Irregular voxels are evaluated in the local triaxial frame; Orientation rotates the FogVolume.
+        ulong irrState = DeterministicHash.Combine(snapshot.Seed, 0x91A4E3C7B2D6085FUL);
+        float irrYaw = NextU01(ref irrState) * MathF.Tau;
+        float irrPitch = (NextU01(ref irrState) - 0.5f) * 1.6f;
+        float irrRoll = (NextU01(ref irrState) - 0.5f) * 1.4f;
+        Basis irrBasis = Basis.FromEuler(new Vector3(irrPitch, irrYaw, irrRoll), EulerOrder.Yxz);
+
+        float irrScale = Math.Max(bulgeRe, 0.35f);
+        const float irrCoreU = 0.28f;
+        float irrRef = MathF.Pow(irrCoreU, -sersicPn * 0.45f) * MathF.Exp(-sersicBn * MathF.Pow(irrCoreU, invSersicN));
+        float irrAmp = 1.15f / MathF.Max(irrRef, 1e-5f);
+        float irrWarpFreq = 0.55f / irrScale;
+        float irrCloudFreq = 1.15f / irrScale;
+        float irrDustFreq = 1.35f / irrScale;
+
+        float lobeCosT = NextU01(ref irrState) * 2.0f - 1.0f;
+        float lobeSinT = MathF.Sqrt(MathF.Max(0.0f, 1.0f - lobeCosT * lobeCosT));
+        float lobePhi = NextU01(ref irrState) * MathF.Tau;
+        float lobeDist = irrScale * (0.55f + 0.45f * NextU01(ref irrState));
+        float lobeX = lobeSinT * MathF.Cos(lobePhi) * lobeDist;
+        float lobeY = lobeCosT * lobeDist * Math.Max(axisS, 0.3f);
+        float lobeZ = lobeSinT * MathF.Sin(lobePhi) * lobeDist * Math.Max(axisQ, 0.3f);
+        float lobeInvScale = 1.0f / (irrScale * (0.55f + 0.25f * NextU01(ref irrState)));
+        float lobeWeight = 0.55f + 0.30f * NextU01(ref irrState);
+
+        // Local stellar population palette derived via Ballesteros (2012) B-V -> Teff -> RGB
+        // Natural saturation lets ACES Filmic tonemapping roll bright cores to incandescent white
+        double age = snapshot.AgeGyr;
+        double feH = snapshot.MetallicityFeH;
+        double baseSat = snapshot.Context != null ? snapshot.Context.GalaxyColorSaturation : 1.45;
+        (_, _, Color coreOldCol) = Galaxy.EstimateColorFromAge(
+            Math.Clamp(age + 2.8, 4.5, 13.0),
+            Math.Clamp(feH + 0.25, -1.5, 0.50),
+            isLateType: false,
+            baseSat * 1.05
+        );
+        (_, _, Color outerHaloCol) = Galaxy.EstimateColorFromAge(
+            Math.Clamp(age - 2.0, 2.2, 9.5),
+            Math.Clamp(feH - 0.55, -2.2, 0.10),
+            isLateType: false,
+            baseSat * 0.98
+        );
+        (_, _, Color interArmCol) = Galaxy.EstimateColorFromAge(
+            Math.Clamp(age + 1.8, 3.2, 11.0),
+            Math.Clamp(feH + 0.08, -1.6, 0.40),
+            isLateType: false,
+            baseSat * 1.02
+        );
+        (_, _, Color youngDiskCol) = Galaxy.EstimateColorFromAge(
+            Math.Clamp(age * 0.28, 0.35, 1.8),
+            Math.Clamp(feH - 0.28, -2.0, 0.15),
+            isLateType: true,
+            baseSat * 1.12
+        );
+        float sfActivity = (float)Math.Clamp(Math.Log10(1.0 + Math.Max(snapshot.StarFormationRate, 0.0) * 8.0) / 1.5, 0.0, 1.0);
+        uint noiseSeed = unchecked((uint)(snapshot.Seed & 0xFFFFFFFFUL));
+
+        // Deterministic giant H II star-forming clumps (Elmegreen et al. 2007)
+        ClumpKnot[] knots = BuildClumpKnots(
+            snapshot.Seed,
+            isIrregular,
+            hR,
+            z0,
+            bulgeRe,
+            axisQ,
+            axisS,
+            new Vector3(lobeX, lobeY, lobeZ),
+            armCount,
+            armPhase,
+            cotPitch,
+            armRefR,
+            clumpiness,
+            youngDiskCol,
+            interArmCol
+        );
+
+        var evalParams = new EvalParams(
+            isIrregular, hasDisk, hasBar,
+            bToT, diskWeight, invSersicN, sersicBn, sersicPn,
+            bulgeRe, bulgeSoftSq, invQ, invS, bulgeAmp, bulgeMaxRaw,
+            hR, invHR, z0, truncR, truncWidth,
+            armCount, armAmp, armPhase, cotPitch, armRefR,
+            barFrac, invBarA, invBarB, invBarC, cosBar, sinBar,
+            invDustHR, invDustZ0, dustTau, clumpiness,
+            irrScale, irrCoreU, irrAmp, irrWarpFreq, irrCloudFreq, irrDustFreq,
+            lobeX, lobeY, lobeZ, lobeInvScale, lobeWeight,
+            coreOldCol.R, coreOldCol.G, coreOldCol.B,
+            outerHaloCol.R, outerHaloCol.G, outerHaloCol.B,
+            interArmCol.R, interArmCol.G, interArmCol.B,
+            youngDiskCol.R, youngDiskCol.G, youngDiskCol.B,
+            sfActivity,
+            noiseSeed
+        );
+
+        // Stage A: per-axis physical search envelope (no arbitrary large kpc floor)
+        Vector3 sMin;
+        Vector3 sMax;
+        if (isIrregular)
+        {
+            sMin = new Vector3(-3.2f * irrScale, -3.2f * irrScale * axisS, -3.2f * irrScale * axisQ);
+            sMax = new Vector3(3.2f * irrScale, 3.2f * irrScale * axisS, 3.2f * irrScale * axisQ);
+
+            float lobePad = 2.2f / Math.Max(lobeInvScale, 1e-4f);
+            sMin.X = MathF.Min(sMin.X, lobeX - lobePad);
+            sMin.Y = MathF.Min(sMin.Y, lobeY - lobePad * axisS);
+            sMin.Z = MathF.Min(sMin.Z, lobeZ - lobePad * axisQ);
+            sMax.X = MathF.Max(sMax.X, lobeX + lobePad);
+            sMax.Y = MathF.Max(sMax.Y, lobeY + lobePad * axisS);
+            sMax.Z = MathF.Max(sMax.Z, lobeZ + lobePad * axisQ);
+
+            for (int k = 0; k < knots.Length; k++)
+            {
+                ref readonly ClumpKnot kn = ref knots[k];
+                float pad = 2.5f * kn.Sigma;
+                sMin.X = MathF.Min(sMin.X, kn.X - pad);
+                sMin.Y = MathF.Min(sMin.Y, kn.Y - pad);
+                sMin.Z = MathF.Min(sMin.Z, kn.Z - pad);
+                sMax.X = MathF.Max(sMax.X, kn.X + pad);
+                sMax.Y = MathF.Max(sMax.Y, kn.Y + pad);
+                sMax.Z = MathF.Max(sMax.Z, kn.Z + pad);
+            }
+        }
+        else if (hasDisk)
+        {
+            float rMax = MathF.Max(truncR + truncWidth, 4.5f * hR);
+            if (bToT > 0.01f)
+            {
+                rMax = MathF.Max(rMax, bulgeRe * 3.5f);
+            }
+
+            float yMax = MathF.Max(5.0f * z0, 0.25f * hR);
+            if (bToT > 0.01f)
+            {
+                yMax = MathF.Max(yMax, bulgeRe * axisS * 3.5f);
+            }
+            if (hasBar)
+            {
+                yMax = MathF.Max(yMax, barC * 1.5f);
+            }
+
+            for (int k = 0; k < knots.Length; k++)
+            {
+                ref readonly ClumpKnot kn = ref knots[k];
+                float pad = 2.5f * kn.Sigma;
+                rMax = MathF.Max(rMax, MathF.Max(MathF.Abs(kn.X), MathF.Abs(kn.Z)) + pad);
+                yMax = MathF.Max(yMax, MathF.Abs(kn.Y) + pad);
+            }
+
+            sMin = new Vector3(-rMax, -yMax, -rMax);
+            sMax = new Vector3(rMax, yMax, rMax);
+        }
+        else
+        {
+            float rSearch = MathF.Max(bulgeRe * 4.2f, 0.25f);
+            sMin = new Vector3(-rSearch, -rSearch * axisS, -rSearch * axisQ);
+            sMax = new Vector3(rSearch, rSearch * axisS, rSearch * axisQ);
+        }
+
+        // Stage B: fast 32^3 parallel coarse scan to tightly fit the visible 3D galaxy body
+        Vector3 coarseStep = (sMax - sMin) / CoarseRes;
+        int coarseSlice = CoarseRes * CoarseRes;
+        float[] coarseDen = new float[CoarseRes * coarseSlice];
+        float[] coarseSliceMax = new float[CoarseRes];
+
+        Parallel.For(0, CoarseRes, iz =>
+        {
+            float z = sMin.Z + (iz + 0.5f) * coarseStep.Z;
+            int zBase = iz * coarseSlice;
+            float localMax = 0.0f;
+
+            for (int iy = 0; iy < CoarseRes; iy++)
+            {
+                float y = sMin.Y + (iy + 0.5f) * coarseStep.Y;
+                float absY = MathF.Abs(y);
+                float sechDisk = hasDisk ? Sech2(absY * invZ0) : 0.0f;
+                float sechDust = (!isIrregular && dustTau > 0.0f) ? Sech2(absY * invDustZ0) : 0.0f;
+                int rowBase = zBase + iy * CoarseRes;
+
+                for (int ix = 0; ix < CoarseRes; ix++)
+                {
+                    float x = sMin.X + (ix + 0.5f) * coarseStep.X;
+                    EvaluateVoxel(
+                        in evalParams, knots, x, y, z, sechDisk, sechDust,
+                        computeColor: false,
+                        out _, out _, out _, out _, out float d
+                    );
+                    coarseDen[rowBase + ix] = d;
+                    if (d > localMax) localMax = d;
+                }
+            }
+
+            coarseSliceMax[iz] = localMax;
+        });
+
+        float coarseMaxDen = 0.0f;
+        for (int iz = 0; iz < CoarseRes; iz++)
+        {
+            if (coarseSliceMax[iz] > coarseMaxDen) coarseMaxDen = coarseSliceMax[iz];
+        }
+
+        Vector3 tightMin = new Vector3(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+        Vector3 tightMax = new Vector3(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+        bool foundAny = false;
+        float denCutoff = coarseMaxDen * 0.012f;
+
+        if (denCutoff > 0.0f)
+        {
+            for (int iz = 0; iz < CoarseRes; iz++)
+            {
+                float z = sMin.Z + (iz + 0.5f) * coarseStep.Z;
+                int zBase = iz * coarseSlice;
+
+                for (int iy = 0; iy < CoarseRes; iy++)
+                {
+                    float y = sMin.Y + (iy + 0.5f) * coarseStep.Y;
+                    int rowBase = zBase + iy * CoarseRes;
+
+                    for (int ix = 0; ix < CoarseRes; ix++)
+                    {
+                        if (coarseDen[rowBase + ix] >= denCutoff)
+                        {
+                            float x = sMin.X + (ix + 0.5f) * coarseStep.X;
+                            if (x < tightMin.X) tightMin.X = x;
+                            if (y < tightMin.Y) tightMin.Y = y;
+                            if (z < tightMin.Z) tightMin.Z = z;
+                            if (x > tightMax.X) tightMax.X = x;
+                            if (y > tightMax.Y) tightMax.Y = y;
+                            if (z > tightMax.Z) tightMax.Z = z;
+                            foundAny = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!foundAny)
+        {
+            tightMin = sMin;
+            tightMax = sMax;
+        }
+        else if (!isIrregular)
+        {
+            // Keep symmetric morphologies centered at the origin
+            float hx = MathF.Max(MathF.Abs(tightMin.X), MathF.Abs(tightMax.X));
+            float hy = MathF.Max(MathF.Abs(tightMin.Y), MathF.Abs(tightMax.Y));
+            float hz = MathF.Max(MathF.Abs(tightMin.Z), MathF.Abs(tightMax.Z));
+            tightMin = new Vector3(-hx, -hy, -hz);
+            tightMax = new Vector3(hx, hy, hz);
+        }
+
+        Vector3 tightSpan = tightMax - tightMin;
+        Vector3 boundsPad = coarseStep + tightSpan * 0.08f;
+        Vector3 boundsMin = tightMin - boundsPad;
+        Vector3 boundsMax = tightMax + boundsPad;
+
+        // Enforce a safe minimum aspect floor so no axis degenerates to zero
+        Vector3 span = boundsMax - boundsMin;
+        float maxSpan = MathF.Max(span.X, MathF.Max(span.Y, span.Z));
+        float minAxisSpan = MathF.Max(maxSpan * 0.06f, 0.05f);
+
+        if (span.X < minAxisSpan)
+        {
+            float mid = 0.5f * (boundsMin.X + boundsMax.X);
+            boundsMin.X = mid - 0.5f * minAxisSpan;
+            boundsMax.X = mid + 0.5f * minAxisSpan;
+        }
+        if (span.Y < minAxisSpan)
+        {
+            float mid = 0.5f * (boundsMin.Y + boundsMax.Y);
+            boundsMin.Y = mid - 0.5f * minAxisSpan;
+            boundsMax.Y = mid + 0.5f * minAxisSpan;
+        }
+        if (span.Z < minAxisSpan)
+        {
+            float mid = 0.5f * (boundsMin.Z + boundsMax.Z);
+            boundsMin.Z = mid - 0.5f * minAxisSpan;
+            boundsMax.Z = mid + 0.5f * minAxisSpan;
+        }
+
+        Vector3 physicalSize = boundsMax - boundsMin;
+        float stepX = physicalSize.X / res;
+        float stepY = physicalSize.Y / res;
+        float stepZ = physicalSize.Z / res;
+
+        float[] rawR = new float[totalVoxels];
+        float[] rawG = new float[totalVoxels];
+        float[] rawB = new float[totalVoxels];
+        float[] rawDust = new float[totalVoxels];
+        float[] sliceMaxLum = new float[res];
+
+        // Pass 1: evaluate 128^3 anisotropic volume keeping RGB starlight decoupled from A dust
+        Parallel.For(0, res, iz =>
+        {
+            if (iz == 0 || iz == res - 1)
+            {
+                sliceMaxLum[iz] = 1e-6f;
+                return;
+            }
+
+            float z = boundsMin.Z + (iz + 0.5f) * stepZ;
+            int zBase = iz * slicePixels;
+            float localMaxLum = 1e-6f;
+
+            for (int iy = 1; iy < res - 1; iy++)
+            {
+                float y = boundsMin.Y + (iy + 0.5f) * stepY;
+                float absY = MathF.Abs(y);
+
+                // van der Kruit & Searle (1981): vertical sech^2 profile (disk morphologies only)
+                float sechDisk = hasDisk ? Sech2(absY * invZ0) : 0.0f;
+                float sechDust = (!isIrregular && dustTau > 0.0f) ? Sech2(absY * invDustZ0) : 0.0f;
+
+                int rowBase = zBase + iy * res;
+
+                for (int ix = 1; ix < res - 1; ix++)
+                {
+                    float x = boundsMin.X + (ix + 0.5f) * stepX;
+
+                    EvaluateVoxel(
+                        in evalParams, knots, x, y, z, sechDisk, sechDust,
+                        computeColor: true,
+                        out float emR, out float emG, out float emB, out float dustD, out float totalDensity
+                    );
+
+                    if (totalDensity <= 1e-5f)
+                        continue;
+
+                    float peak = MathF.Max(emR, MathF.Max(emG, emB));
+
+                    int idx = rowBase + ix;
+                    rawR[idx] = emR;
+                    rawG[idx] = emG;
+                    rawB[idx] = emB;
+                    rawDust[idx] = dustD;
+
+                    if (peak > localMaxLum) localMaxLum = peak;
+                }
+            }
+
+            sliceMaxLum[iz] = localMaxLum;
+        });
+
+        float globalMaxLum = 1e-5f;
+        for (int z = 0; z < res; z++)
+        {
+            if (sliceMaxLum[z] > globalMaxLum) globalMaxLum = sliceMaxLum[z];
+        }
+
+        // Encode gamma-2.2 optically-thin RGB emission & gamma-2.2 physical dust optical depth in A
+        float lumNorm = 1.0f / MathF.Max(globalMaxLum * 0.85f, 1e-4f);
+        const float invGamma = 1.0f / 2.2f;
+
+        byte[][] slices = new byte[res][];
+
+        // Pass 2: tone-map and quantize RGBA8 slices in parallel
+        Parallel.For(0, res, iz =>
+        {
+            byte[] sliceBytes = new byte[slicePixels * 4];
+            int zBase = iz * slicePixels;
+
+            for (int p = 0; p < slicePixels; p++)
+            {
+                int idx = zBase + p;
+                float r = rawR[idx] * lumNorm;
+                float g = rawG[idx] * lumNorm;
+                float b = rawB[idx] * lumNorm;
+                float dRaw = rawDust[idx];
+
+                if (r <= 1e-5f && g <= 1e-5f && b <= 1e-5f && dRaw <= 1e-5f)
+                    continue;
+
+                // Soft shoulder preserving hue before gamma-2.2 encoding
+                float peak = MathF.Max(r, MathF.Max(g, b));
+                if (peak > 1e-5f)
+                {
+                    float compressed = peak / (1.0f + 0.35f * peak);
+                    float scale = compressed / peak;
+                    r = MathF.Pow(Math.Clamp(r * scale, 0.0f, 1.0f), invGamma);
+                    g = MathF.Pow(Math.Clamp(g * scale, 0.0f, 1.0f), invGamma);
+                    b = MathF.Pow(Math.Clamp(b * scale, 0.0f, 1.0f), invGamma);
+                }
+                else
+                {
+                    r = 0.0f;
+                    g = 0.0f;
+                    b = 0.0f;
+                }
+
+                // Fixed physical dust scale so low-dust ellipticals don't stretch into dark blobs
+                float aEnc = 0.0f;
+                if (dRaw > 1e-5f)
+                {
+                    float dLin = dRaw / 1.8f;
+                    float dMapped = dLin / (1.0f + 0.35f * dLin);
+                    aEnc = MathF.Pow(Math.Clamp(dMapped, 0.0f, 1.0f), invGamma);
+                }
+
+                int o = p * 4;
+                sliceBytes[o + 0] = ToByte(r);
+                sliceBytes[o + 1] = ToByte(g);
+                sliceBytes[o + 2] = ToByte(b);
+                sliceBytes[o + 3] = ToByte(aEnc);
+            }
+
+            slices[iz] = sliceBytes;
+        });
+
+        // Build Godot ImageTexture3D strictly on the main thread
+        var images = new Godot.Collections.Array<Image>();
+        for (int z = 0; z < res; z++)
+        {
+            images.Add(Image.CreateFromData(res, res, useMipmaps: false, Image.Format.Rgba8, slices[z]));
+        }
+
+        var texture3D = new ImageTexture3D();
+        texture3D.Create(Image.Format.Rgba8, res, res, res, useMipmaps: false, images);
+
+        sw.Stop();
+        return new GeneratedGalaxyVolume(
+            texture3D,
+            physicalSize,
+            isIrregular ? irrBasis : Basis.Identity,
+            sw.Elapsed.TotalMilliseconds
+        );
+    }
+
+    private static void EvaluateVoxel(
+        in EvalParams p,
+        ClumpKnot[] knots,
+        float x,
+        float y,
+        float z,
+        float sechDisk,
+        float sechDust,
+        bool computeColor,
+        out float emR,
+        out float emG,
+        out float emB,
+        out float outDustDensity,
+        out float totalDensity)
+    {
+        // Natural-saturation O/B supergiant associations and ionized H II nebulae (H-alpha + [O III])
+        const float obR = 0.52f, obG = 0.74f, obB = 1.00f;
+        const float hiiR = 1.00f, hiiG = 0.44f, hiiB = 0.62f;
+
+        float xSq = x * x;
+        float zSq = z * z;
+        float rCyl = MathF.Sqrt(xSq + zSq);
+
+        // 1. Prugniel & Simien (1997) / Lima Neto et al. (1999) deprojected 3D Sérsic bulge/elliptical
+        float rhoBulge = 0.0f;
+        float bulgeU = 0.0f;
+        if (!p.IsIrregular && p.BToT > 0.001f)
+        {
+            float zOverQ = z * p.InvQ;
+            float yOverS = y * p.InvS;
+            float m = MathF.Sqrt(xSq + zOverQ * zOverQ + yOverS * yOverS + p.BulgeSoftSq);
+            bulgeU = m / p.BulgeRe;
+            float raw = p.BulgeAmp * MathF.Pow(bulgeU, -p.SersicPn) * MathF.Exp(-p.SersicBn * MathF.Pow(bulgeU, p.InvSersicN));
+            rhoBulge = MathF.Min(raw, p.BulgeMaxRaw);
+            if (p.HasDisk)
+            {
+                // Taper disk-galaxy bulge halo cleanly instead of wrapping the outer disk in bright fog
+                rhoBulge *= 1.0f - SmoothStep(1.8f, 3.2f, bulgeU);
+            }
+        }
+
+        // 2. Freeman (1970) exponential disk * sech^2(y / z_0) or triaxial puffy irregular
+        float rhoDisk = 0.0f;
+        float rhoArmSF = 0.0f;
+        float spiralShock = 0.0f;
+        float dustDensity = 0.0f;
+
+        float bulgeR = p.CoreOldR, bulgeG = p.CoreOldG, bulgeB = p.CoreOldB;
+        float diskR = p.InterArmR, diskG = p.InterArmG, diskB = p.InterArmB;
+        float sfR = obR, sfG = obG, sfB = obB;
+
+        if (p.IsIrregular)
+        {
+            // Roychowdhury et al. (2010, 2013) / Sanchez-Janssen et al. (2010):
+            // evaluated directly in the local triaxial frame (x, y, z)
+            float r3D = MathF.Sqrt(xSq + y * y + zSq);
+            if (r3D < 2.75f * p.IrrScale)
+            {
+                float wx = (Fbm3(x * p.IrrWarpFreq + 11.3f, y * p.IrrWarpFreq, z * p.IrrWarpFreq, p.NoiseSeed) - 0.5f) * 0.85f * p.IrrScale;
+                float wy = (Fbm3(x * p.IrrWarpFreq, y * p.IrrWarpFreq + 23.7f, z * p.IrrWarpFreq, p.NoiseSeed + 101u) - 0.5f) * 0.85f * p.IrrScale;
+                float wz = (Fbm3(x * p.IrrWarpFreq, y * p.IrrWarpFreq, z * p.IrrWarpFreq + 37.1f, p.NoiseSeed + 211u) - 0.5f) * 0.85f * p.IrrScale;
+                float ux = x + wx;
+                float uy = y + wy;
+                float uz = z + wz;
+
+                float uzOverQ = uz * p.InvQ;
+                float uyOverS = uy * p.InvS;
+                float mNorm = MathF.Sqrt((ux * ux + uzOverQ * uzOverQ + uyOverS * uyOverS) / (p.IrrScale * p.IrrScale) + p.IrrCoreU * p.IrrCoreU);
+                float mainEnv = p.IrrAmp * MathF.Pow(mNorm, -p.SersicPn * 0.45f) * MathF.Exp(-p.SersicBn * MathF.Pow(mNorm, p.InvSersicN));
+
+                float dlx = ux - p.LobeX;
+                float dly = uy - p.LobeY;
+                float dlz = uz - p.LobeZ;
+                float dlzOverQ = dlz * p.InvQ;
+                float dlyOverS = dly * p.InvS;
+                float lobeR = MathF.Sqrt(dlx * dlx + dlzOverQ * dlzOverQ + dlyOverS * dlyOverS) * p.LobeInvScale;
+                float lobeEnv = p.LobeWeight * MathF.Exp(-1.35f * lobeR);
+
+                float outerTaper = 1.0f - SmoothStep(1.85f * p.IrrScale, 2.75f * p.IrrScale, r3D);
+                float env = (mainEnv + lobeEnv) * outerTaper;
+
+                float cloudFbm = Fbm3(ux * p.IrrCloudFreq, uy * p.IrrCloudFreq, uz * p.IrrCloudFreq, p.NoiseSeed + 307u);
+                float cloudRidge = RidgedFbm3(ux * p.IrrCloudFreq * 1.25f, uy * p.IrrCloudFreq * 1.25f, uz * p.IrrCloudFreq * 1.25f, p.NoiseSeed + 431u);
+                float cloudMix = 0.55f * cloudFbm + 0.45f * cloudRidge;
+                float cloudMod = 0.08f + 1.38f * MathF.Pow(MathF.Max(0.0f, cloudMix * 1.28f - 0.16f), 1.75f);
+
+                // Subtle warmer diffuse core, wispy puffy filaments, and bright blue-white star-forming threads
+                rhoBulge = env * 0.12f * MathF.Exp(-1.0f * mNorm);
+                rhoDisk = env * cloudMod;
+                rhoArmSF = env * MathF.Pow(MathF.Max(0.0f, cloudMix - 0.36f) / 0.64f, 1.70f) * (0.55f + 0.90f * p.Clumpiness);
+
+                if (computeColor)
+                {
+                    // Patchy 3D stellar population age contrast across irregular clouds
+                    float popFreq = p.IrrCloudFreq * 0.62f;
+                    float popFbm = Fbm3(
+                        ux * popFreq + 17.3f,
+                        uy * popFreq - 11.9f,
+                        uz * popFreq + 23.1f,
+                        p.NoiseSeed + 919u
+                    );
+                    if (popFbm < 0.45f)
+                    {
+                        float tWarm = 1.0f - SmoothStep(0.20f, 0.45f, popFbm);
+                        diskR = Lerp(p.InterArmR, p.CoreOldR, tWarm * 0.55f);
+                        diskG = Lerp(p.InterArmG, p.CoreOldG, tWarm * 0.55f);
+                        diskB = Lerp(p.InterArmB, p.CoreOldB, tWarm * 0.55f);
+                    }
+                    else if (popFbm < 0.65f)
+                    {
+                        float tMid = SmoothStep(0.45f, 0.65f, popFbm);
+                        diskR = Lerp(p.InterArmR, p.YoungDiskR, tMid);
+                        diskG = Lerp(p.InterArmG, p.YoungDiskG, tMid);
+                        diskB = Lerp(p.InterArmB, p.YoungDiskB, tMid);
+                    }
+                    else
+                    {
+                        float tYoung = SmoothStep(0.65f, 0.85f, popFbm);
+                        diskR = Lerp(p.YoungDiskR, obR, tYoung * 0.72f);
+                        diskG = Lerp(p.YoungDiskG, obG, tYoung * 0.72f);
+                        diskB = Lerp(p.YoungDiskB, obB, tYoung * 0.72f);
+                    }
+
+                    // Blend ionized H II rose-pink tint into the densest star-forming filaments
+                    float hiiMix = SmoothStep(0.62f, 0.88f, cloudFbm) * 0.38f;
+                    sfR = Lerp(obR, hiiR, hiiMix);
+                    sfG = Lerp(obG, hiiG, hiiMix);
+                    sfB = Lerp(obB, hiiB, hiiMix);
+                }
+
+                if (p.DustTau > 0.0f)
+                {
+                    float dEllip = MathF.Sqrt(
+                        (ux * p.InvDustHR) * (ux * p.InvDustHR) +
+                        (uz * p.InvDustHR * p.InvQ) * (uz * p.InvDustHR * p.InvQ) +
+                        (uy * p.InvDustZ0) * (uy * p.InvDustZ0)
+                    );
+                    float dustFbm = Fbm3(ux * p.IrrDustFreq + 5.7f, uy * p.IrrDustFreq - 8.3f, uz * p.IrrDustFreq + 14.1f, p.NoiseSeed + 509u);
+                    float dustPatch = SmoothStep(0.42f, 0.78f, dustFbm) * (0.50f + 0.85f * cloudRidge);
+                    dustDensity = p.DustTau * MathF.Exp(-dEllip * 1.15f) * dustPatch * 1.55f * outerTaper;
+                }
+            }
+        }
+        else if (p.HasDisk && sechDisk > 1e-4f)
+        {
+            float radialTrunc = 1.0f - SmoothStep(p.TruncR - p.TruncWidth, p.TruncR + p.TruncWidth, rCyl);
+            if (radialTrunc > 1e-4f)
+            {
+                float baseDisk = p.DiskWeight * MathF.Exp(-rCyl * p.InvHR) * sechDisk * radialTrunc;
+                float thickWarm = SmoothStep(0.55f * p.Z0, 2.2f * p.Z0, MathF.Abs(y));
+
+                // 3D fBM flocculence / ISM turbulence
+                float nx = x * 0.72f / Math.Max(p.HR * 0.45f, 0.3f);
+                float ny = y * 1.15f / Math.Max(p.Z0 * 1.8f, 0.15f);
+                float nz = z * 0.72f / Math.Max(p.HR * 0.45f, 0.3f);
+                float fbm = Fbm3(nx, ny, nz, p.NoiseSeed);
+
+                float armRidge = 0.0f;
+                float armRadialMask = 0.0f;
+                float phi = 0.0f;
+                float diskRidge = 0.5f;
+                if (p.ArmCount > 0)
+                {
+                    // Lin & Shu (1964) / Seigar et al. (2008) logarithmic spiral arms with shear warp & feathery spurs
+                    float theta = MathF.Atan2(z, x);
+                    float logTerm = MathF.Log(MathF.Max(rCyl, p.ArmRefR) / p.ArmRefR) * p.CotPitch;
+                    float phaseWarp = (fbm - 0.5f) * 1.45f;
+                    phi = p.ArmCount * (theta - p.ArmPhase - logTerm) + phaseWarp;
+
+                    float armWave = 0.5f + 0.5f * MathF.Cos(phi);
+                    armRidge = MathF.Pow(armWave, 2.8f);
+                    // Fade arms smoothly inside the bulge-dominated core
+                    armRadialMask = SmoothStep(0.18f * p.HR, 0.95f * p.HR, rCyl);
+
+                    diskRidge = RidgedFbm3(nx * 1.35f + 4.1f, ny * 1.35f, nz * 1.35f - 7.3f, p.NoiseSeed + 419u);
+                    float spurBoost = armRidge * (0.65f + 0.85f * diskRidge);
+                    float armBoost = 1.0f + p.ArmAmp * armRadialMask * (2.15f * spurBoost - 0.38f);
+                    float floc = (1.0f - p.Clumpiness * 0.45f) + p.Clumpiness * (0.35f + 1.15f * diskRidge);
+
+                    rhoDisk = baseDisk * MathF.Max(0.06f, armBoost) * MathF.Max(0.20f, floc);
+                    // OB associations hug the thin midplane (suppressed at thick-disk heights)
+                    rhoArmSF = baseDisk * armRadialMask * spurBoost * MathF.Max(0.18f, diskRidge * 1.55f) * (0.45f + 0.65f * p.Clumpiness) * (1.0f - 0.65f * thickWarm);
+                    spiralShock = armRadialMask * MathF.Pow(0.5f + 0.5f * MathF.Cos(phi - 0.55f), 3.4f);
+                }
+                else
+                {
+                    float floc = 1.0f + p.Clumpiness * 0.4f * (fbm - 0.5f);
+                    rhoDisk = baseDisk * MathF.Max(0.4f, floc);
+                }
+
+                if (computeColor)
+                {
+                    // Radial inside-out (Gonzalez Delgado et al. 2015) and vertical thin/thick disk (Yoachim & Dalcanton 2006) gradients
+                    float radBlue = SmoothStep(0.35f * p.HR, 2.8f * p.HR, rCyl);
+                    float popFbm = Fbm3(
+                        nx * 0.65f + 13.7f,
+                        ny * 0.65f - 5.9f,
+                        nz * 0.65f + 29.3f,
+                        p.NoiseSeed + 811u
+                    );
+
+                    if (p.ArmCount > 0)
+                    {
+                        float armYouth = armRadialMask * armRidge;
+                        float diskBlueMix = Math.Clamp(
+                            (0.20f + 0.55f * radBlue + 0.55f * armYouth + (popFbm - 0.5f) * 0.45f) * (1.0f - 0.70f * thickWarm),
+                            0.0f,
+                            1.0f
+                        );
+                        diskR = Lerp(p.InterArmR, p.YoungDiskR, diskBlueMix);
+                        diskG = Lerp(p.InterArmG, p.YoungDiskG, diskBlueMix);
+                        diskB = Lerp(p.InterArmB, p.YoungDiskB, diskBlueMix);
+
+                        float thickShift = thickWarm * 0.45f;
+                        diskR = Lerp(diskR, p.CoreOldR, thickShift);
+                        diskG = Lerp(diskG, p.CoreOldG, thickShift);
+                        diskB = Lerp(diskB, p.CoreOldB, thickShift);
+
+                        // Subtle H-alpha rose tint inside the densest spiral-arm knots
+                        if (fbm > 0.68f && armRidge > 0.55f)
+                        {
+                            float hMix = SmoothStep(0.68f, 0.90f, fbm) * 0.45f;
+                            sfR = Lerp(obR, hiiR, hMix);
+                            sfG = Lerp(obG, hiiG, hMix);
+                            sfB = Lerp(obB, hiiB, hMix);
+                        }
+                    }
+                    else
+                    {
+                        // Passive / lenticular disk: gentle inside-out gradient + subtle patchiness + warm thick disk
+                        float lenMix = Math.Clamp(
+                            (radBlue * (0.35f + 0.35f * p.SfActivity) + (popFbm - 0.5f) * 0.28f) * (1.0f - 0.65f * thickWarm),
+                            0.0f,
+                            1.0f
+                        );
+                        float targetR = Lerp(p.OuterHaloR, p.YoungDiskR, p.SfActivity);
+                        float targetG = Lerp(p.OuterHaloG, p.YoungDiskG, p.SfActivity);
+                        float targetB = Lerp(p.OuterHaloB, p.YoungDiskB, p.SfActivity);
+                        diskR = Lerp(p.InterArmR, targetR, lenMix);
+                        diskG = Lerp(p.InterArmG, targetG, lenMix);
+                        diskB = Lerp(p.InterArmB, targetB, lenMix);
+
+                        float thickShift = thickWarm * 0.45f;
+                        diskR = Lerp(diskR, p.CoreOldR, thickShift);
+                        diskG = Lerp(diskG, p.CoreOldG, thickShift);
+                        diskB = Lerp(diskB, p.CoreOldB, thickShift);
+                    }
+                }
+            }
+        }
+
+        // 3. Ferrers (1877) n=2 triaxial bar
+        float rhoBar = 0.0f;
+        float barUSq = 0.0f;
+        if (p.HasBar)
+        {
+            float bx = (x * p.CosBar - z * p.SinBar) * p.InvBarA;
+            float bz = (x * p.SinBar + z * p.CosBar) * p.InvBarB;
+            float by = y * p.InvBarC;
+            barUSq = bx * bx + by * by + bz * bz;
+            if (barUSq < 1.0f)
+            {
+                float oneMinus = 1.0f - barUSq;
+                rhoBar = p.BarFrac * 2.2f * oneMinus * oneMinus;
+            }
+        }
+
+        // 4. Giant H II / OB star-forming clumps (Elmegreen et al. 2007)
+        float rhoKnots = 0.0f;
+        float knotR = 0.0f, knotG = 0.0f, knotB = 0.0f;
+        for (int k = 0; k < knots.Length; k++)
+        {
+            ref readonly ClumpKnot kn = ref knots[k];
+            float dx = x - kn.X;
+            float dy = y - kn.Y;
+            float dz = z - kn.Z;
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 * kn.InvTwoSigmaSq < 9.0f)
+            {
+                float w = kn.Weight * MathF.Exp(-d2 * kn.InvTwoSigmaSq);
+                rhoKnots += w;
+                if (computeColor)
+                {
+                    knotR += w * kn.ColR;
+                    knotG += w * kn.ColG;
+                    knotB += w * kn.ColB;
+                }
+            }
+        }
+
+        // Modulate knots with high-frequency ridged turbulence so complexes look ragged, not round beads
+        if (rhoKnots > 1e-4f)
+        {
+            float knotFreq = 2.8f / Math.Max(p.IsIrregular ? p.IrrScale : p.HR, 0.3f);
+            float knotTurb = 0.42f + 1.05f * RidgedFbm3(x * knotFreq + 2.3f, y * knotFreq - 5.1f, z * knotFreq + 9.7f, p.NoiseSeed + 617u);
+            rhoKnots *= knotTurb;
+            if (computeColor)
+            {
+                knotR *= knotTurb;
+                knotG *= knotTurb;
+                knotB *= knotTurb;
+            }
+        }
+
+        // 5. Xilouris et al. (1999) midplane dust lane fractured into wispy dark dust veins
+        if (!p.IsIrregular && p.DustTau > 0.0f && sechDust > 1e-4f)
+        {
+            float dustRadial = MathF.Exp(-rCyl * p.InvDustHR);
+            if (p.HasDisk)
+            {
+                dustRadial *= 1.0f - SmoothStep(p.TruncR * 0.85f, p.TruncR * 1.15f, rCyl);
+            }
+            if (dustRadial > 1e-4f)
+            {
+                float dustFreq = 1.45f / Math.Max(p.HR * 0.45f, 0.3f);
+                float dustRidge = RidgedFbm3(x * dustFreq - 6.7f, y * dustFreq * 1.6f, z * dustFreq + 12.3f, p.NoiseSeed + 677u);
+                dustDensity = p.DustTau * dustRadial * sechDust * (0.65f + 1.65f * spiralShock) * (0.35f + 1.45f * dustRidge);
+            }
+        }
+
+        outDustDensity = dustDensity;
+        float starsTotal = rhoBulge + rhoBar + rhoDisk + rhoArmSF + rhoKnots;
+        if (starsTotal <= 1e-5f && dustDensity <= 1e-5f)
+        {
+            emR = 0.0f;
+            emG = 0.0f;
+            emB = 0.0f;
+            totalDensity = 0.0f;
+            return;
+        }
+
+        totalDensity = starsTotal + dustDensity * 0.85f;
+        if (!computeColor)
+        {
+            emR = 0.0f;
+            emG = 0.0f;
+            emB = 0.0f;
+            return;
+        }
+
+        // Radial metallicity/age gradient + subtle 3D patchiness for bulge / elliptical / BCG
+        if (!p.IsIrregular && rhoBulge > 1e-5f)
+        {
+            float uGrad = SmoothStep(0.35f, 2.2f, bulgeU);
+            float popFreq = 0.85f / Math.Max(p.BulgeRe, 0.3f);
+            float popPatch = (Fbm3(
+                x * popFreq + 19.1f,
+                y * popFreq - 7.3f,
+                z * popFreq + 31.7f,
+                p.NoiseSeed + 733u
+            ) - 0.5f) * 0.30f;
+            float tHalo = Math.Clamp(uGrad + popPatch, 0.0f, 1.0f);
+            bulgeR = Lerp(p.CoreOldR, p.OuterHaloR, tHalo);
+            bulgeG = Lerp(p.CoreOldG, p.OuterHaloG, tHalo);
+            bulgeB = Lerp(p.CoreOldB, p.OuterHaloB, tHalo);
+        }
+
+        // Warm older bar core with subtle young resonance tips (ansae) in active barred spirals
+        float barR = p.CoreOldR, barG = p.CoreOldG, barB = p.CoreOldB;
+        if (rhoBar > 1e-5f && p.ArmCount > 0 && barUSq > 0.52f)
+        {
+            float tipMix = SmoothStep(0.52f, 0.96f, barUSq) * 0.42f * p.SfActivity;
+            barR = Lerp(p.CoreOldR, p.YoungDiskR, tipMix);
+            barG = Lerp(p.CoreOldG, p.YoungDiskG, tipMix);
+            barB = Lerp(p.CoreOldB, p.YoungDiskB, tipMix);
+        }
+
+        // Combine local stellar-population emission before wavelength-dependent dust reddening
+        emR = rhoBulge * bulgeR + rhoBar * barR + rhoDisk * diskR + rhoArmSF * sfR + knotR;
+        emG = rhoBulge * bulgeG + rhoBar * barG + rhoDisk * diskG + rhoArmSF * sfG + knotG;
+        emB = rhoBulge * bulgeB + rhoBar * barB + rhoDisk * diskB + rhoArmSF * sfB + knotB;
+
+        // Cardelli, Clayton & Mathis (1989) R_V = 3.1 selective RGB dust reddening (A_B > A_V > A_R)
+        float tR = MathF.Exp(-dustDensity * 0.82f);
+        float tG = MathF.Exp(-dustDensity * 1.15f);
+        float tB = MathF.Exp(-dustDensity * 1.62f);
+        emR *= tR;
+        emG *= tG;
+        emB *= tB;
+    }
+
+    private static ClumpKnot[] BuildClumpKnots(
+        ulong galaxySeed,
+        bool isIrregular,
+        float hR,
+        float z0,
+        float bulgeRe,
+        float axisQ,
+        float axisS,
+        Vector3 lobeCenterLocal,
+        int armCount,
+        float armPhase,
+        float cotPitch,
+        float armRefR,
+        float clumpiness,
+        Color youngDiskCol,
+        Color interArmCol)
+    {
+        if (!isIrregular && armCount <= 0)
+            return [];
+
+        const float obR = 0.52f, obG = 0.74f, obB = 1.00f;
+        const float hiiR = 1.00f, hiiG = 0.44f, hiiB = 0.62f;
+
+        ulong state = DeterministicHash.Combine(galaxySeed, 0xC41B9D2E8F7A3051UL);
+        int count = isIrregular ? 26 : 24;
+        var knots = new ClumpKnot[count];
+
+        for (int i = 0; i < count; i++)
+        {
+            float popU = NextU01(ref state);
+
+            if (isIrregular)
+            {
+                // Distribute giant H II / OB clumps across the full 3D triaxial ellipsoid and secondary lobe
+                float cosT = NextU01(ref state) * 2.0f - 1.0f;
+                float sinT = MathF.Sqrt(MathF.Max(0.0f, 1.0f - cosT * cosT));
+                float phi = NextU01(ref state) * MathF.Tau;
+                float rNorm = 0.18f + 1.65f * MathF.Pow(NextU01(ref state), 0.55f);
+
+                Vector3 localPos = new Vector3(
+                    rNorm * bulgeRe * sinT * MathF.Cos(phi),
+                    rNorm * bulgeRe * axisS * cosT,
+                    rNorm * bulgeRe * axisQ * sinT * MathF.Sin(phi)
+                );
+
+                if (i % 3 == 0)
+                {
+                    localPos = localPos * 0.55f + lobeCenterLocal;
+                }
+
+                float sigma = bulgeRe * (0.14f + 0.20f * NextU01(ref state));
+                float weight;
+                float colR, colG, colB;
+
+                if (popU < 0.38f)
+                {
+                    // Ultra-young H II nebula (H-alpha rose-pink jittered slightly toward coral/magenta)
+                    float jitter = NextU01(ref state);
+                    colR = Lerp(hiiR, 1.00f, jitter * 0.20f);
+                    colG = Lerp(hiiG, 0.50f, jitter * 0.45f);
+                    colB = Lerp(hiiB, 0.78f, jitter * 0.45f);
+                    weight = (0.36f + 0.50f * NextU01(ref state)) * clumpiness;
+                }
+                else if (popU < 0.83f)
+                {
+                    // Hot O/B supergiant cluster (vivid cobalt-sapphire blended slightly toward cyan-white)
+                    float jitter = NextU01(ref state) * 0.38f;
+                    colR = Lerp(obR, 0.78f, jitter);
+                    colG = Lerp(obG, 0.90f, jitter);
+                    colB = obB;
+                    weight = (0.42f + 0.65f * NextU01(ref state)) * clumpiness;
+                }
+                else
+                {
+                    // Older intermediate/AGB star cluster
+                    colR = interArmCol.R;
+                    colG = interArmCol.G;
+                    colB = interArmCol.B;
+                    weight = (0.32f + 0.42f * NextU01(ref state)) * clumpiness;
+                }
+
+                knots[i] = new ClumpKnot(localPos.X, localPos.Y, localPos.Z, sigma, weight, colR, colG, colB);
+            }
+            else
+            {
+                int armIdx = i % armCount;
+                float r = hR * (0.55f + 2.3f * NextU01(ref state));
+                float logAngle = MathF.Log(MathF.Max(r, armRefR) / armRefR) * cotPitch;
+                float armJitter = (NextU01(ref state) - 0.5f) * 0.35f;
+                float theta = armPhase + logAngle + (MathF.Tau * armIdx / armCount) + armJitter;
+                float y = z0 * (NextU01(ref state) * 2.0f - 1.0f) * 0.45f;
+
+                float sigma;
+                float weight;
+                float colR, colG, colB;
+
+                if (popU < 0.42f)
+                {
+                    // H II star-forming nebula along the spiral-arm crest
+                    sigma = hR * (0.055f + 0.06f * NextU01(ref state));
+                    weight = (0.26f + 0.38f * NextU01(ref state)) * clumpiness;
+                    colR = hiiR;
+                    colG = hiiG;
+                    colB = hiiB;
+                }
+                else if (popU < 0.85f)
+                {
+                    // Hot O/B association
+                    sigma = hR * (0.07f + 0.08f * NextU01(ref state));
+                    weight = (0.28f + 0.42f * NextU01(ref state)) * clumpiness;
+                    colR = obR;
+                    colG = obG;
+                    colB = obB;
+                }
+                else
+                {
+                    // Young A/F star cloud
+                    sigma = hR * (0.08f + 0.08f * NextU01(ref state));
+                    weight = (0.24f + 0.34f * NextU01(ref state)) * clumpiness;
+                    colR = youngDiskCol.R;
+                    colG = youngDiskCol.G;
+                    colB = youngDiskCol.B;
+                }
+
+                knots[i] = new ClumpKnot(r * MathF.Cos(theta), y, r * MathF.Sin(theta), sigma, weight, colR, colG, colB);
+            }
+        }
+
+        return knots;
+    }
+
+    private static float Lerp(float a, float b, float t) => a + (b - a) * t;
+
+    private static float Sech2(float x)
+    {
+        if (x > 12.0f)
+            return 0.0f;
+        float e = MathF.Exp(-2.0f * x);
+        float denom = 1.0f + e;
+        return (4.0f * e) / (denom * denom);
+    }
+
+    private static float SmoothStep(float edge0, float edge1, float x)
+    {
+        float t = Math.Clamp((x - edge0) / Math.Max(edge1 - edge0, 1e-6f), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    }
+
+    private static float Fbm3(float x, float y, float z, uint seed)
+    {
+        float val = 0.0f;
+        float amp = 0.5f;
+        float freq = 1.0f;
+        float norm = 0.0f;
+
+        for (int o = 0; o < 4; o++)
+        {
+            val += amp * ValueNoise3(x * freq, y * freq, z * freq, seed + (uint)(o * 7919));
+            norm += amp;
+            freq *= 2.03f;
+            amp *= 0.5f;
+        }
+
+        return val / norm;
+    }
+
+    private static float RidgedFbm3(float x, float y, float z, uint seed)
+    {
+        float val = 0.0f;
+        float amp = 0.5f;
+        float freq = 1.0f;
+        float norm = 0.0f;
+
+        for (int o = 0; o < 4; o++)
+        {
+            float n = ValueNoise3(x * freq, y * freq, z * freq, seed + (uint)(o * 104729));
+            float r = 1.0f - MathF.Abs(2.0f * n - 1.0f);
+            val += amp * (r * r);
+            norm += amp;
+            freq *= 2.07f;
+            amp *= 0.5f;
+        }
+
+        return val / norm;
+    }
+
+    private static float ValueNoise3(float x, float y, float z, uint seed)
+    {
+        int ix = (int)MathF.Floor(x);
+        int iy = (int)MathF.Floor(y);
+        int iz = (int)MathF.Floor(z);
+
+        float fx = x - ix;
+        float fy = y - iy;
+        float fz = z - iz;
+
+        float ux = fx * fx * (3.0f - 2.0f * fx);
+        float uy = fy * fy * (3.0f - 2.0f * fy);
+        float uz = fz * fz * (3.0f - 2.0f * fz);
+
+        float c000 = HashFloat(ix, iy, iz, seed);
+        float c100 = HashFloat(ix + 1, iy, iz, seed);
+        float c010 = HashFloat(ix, iy + 1, iz, seed);
+        float c110 = HashFloat(ix + 1, iy + 1, iz, seed);
+        float c001 = HashFloat(ix, iy, iz + 1, seed);
+        float c101 = HashFloat(ix + 1, iy, iz + 1, seed);
+        float c011 = HashFloat(ix, iy + 1, iz + 1, seed);
+        float c111 = HashFloat(ix + 1, iy + 1, iz + 1, seed);
+
+        float x00 = c000 + (c100 - c000) * ux;
+        float x10 = c010 + (c110 - c010) * ux;
+        float x01 = c001 + (c101 - c001) * ux;
+        float x11 = c011 + (c111 - c011) * ux;
+
+        float y0 = x00 + (x10 - x00) * uy;
+        float y1 = x01 + (x11 - x01) * uy;
+        return y0 + (y1 - y0) * uz;
+    }
+
+    private static float HashFloat(int x, int y, int z, uint seed)
+    {
+        uint h = seed;
+        h ^= unchecked((uint)x * 0x9E3779B9u);
+        h ^= unchecked((uint)y * 0x85EBCA6Bu);
+        h ^= unchecked((uint)z * 0xC2B2AE35u);
+        h ^= h >> 16;
+        h *= 0x7FEB352Du;
+        h ^= h >> 15;
+        h *= 0x846CA68Bu;
+        h ^= h >> 16;
+        return (h >> 8) * (1.0f / 16777216.0f);
+    }
+
+    private static float NextU01(ref ulong state)
+    {
+        state += 0x9E3779B97F4A7C15UL;
+        ulong z = DeterministicHash.Mix(state);
+        return (float)(((z >> 11) + 0.5) * (1.0 / (1UL << 53)));
+    }
+
+    private static byte ToByte(float v) => (byte)Math.Clamp((int)(v * 255.0f + 0.5f), 0, 255);
+}

@@ -36,13 +36,7 @@ public readonly record struct GalaxyClusterProperties(
 [GlobalClass]
 public partial class GalaxyCluster : RefCounted
 {
-    private const double OmegaMatter = 0.30;
-    private const double OmegaLambda = 0.70;
-    private const double CriticalDensityMsunPerMpc3 = 1.36e11; // H_0 = 70 km/s/Mpc
-    private const double VirialOverdensityCoeff = (4.0 / 3.0) * Math.PI * 200.0 * CriticalDensityMsunPerMpc3;
-
-    private static readonly double SqrtLambdaOverMatter = Math.Sqrt(OmegaLambda / OmegaMatter);
-    private static readonly double AsinhNow = Math.Asinh(SqrtLambdaOverMatter);
+    private const double CriticalDensityH70 = 1.36e11; // M_sun / Mpc^3 at H_0 = 70 km/s/Mpc
 
     // Independent SplitMix64 streams for deterministic intrinsic scatter
     private const ulong StreamMass = 0x517CC1B727220A95UL;
@@ -55,6 +49,7 @@ public partial class GalaxyCluster : RefCounted
     private string? _cachedName;
     private ulong? _cachedSeed;
     private GalaxyClusterProperties? _cachedProperties;
+    private GenerationContext? _cachedPropertiesContext;
 
     public Vector3 Position { get; init; }
     public float Radius { get; init; }
@@ -62,6 +57,7 @@ public partial class GalaxyCluster : RefCounted
     public float Elongation { get; init; }
     public Vector3I Chunk { get; init; }
     public Vector3I Location { get; init; }
+    public GenerationContext Context { get; init; } = GenerationContext.Default;
 
     public GalaxyCluster()
     {
@@ -73,7 +69,8 @@ public partial class GalaxyCluster : RefCounted
         Quaternion orientation,
         float elongation,
         Vector3I chunk,
-        Vector3I location
+        Vector3I location,
+        GenerationContext? context = null
     )
     {
         Position = position;
@@ -82,6 +79,7 @@ public partial class GalaxyCluster : RefCounted
         Elongation = elongation;
         Chunk = chunk;
         Location = location;
+        Context = context ?? GenerationContext.Default;
     }
 
     /// <summary>
@@ -95,9 +93,9 @@ public partial class GalaxyCluster : RefCounted
     public string Name => _cachedName ??= CelestialNameGenerator.Generate(Seed);
 
     /// <summary>
-    /// Lazily computed astrophysical properties (assuming RegionSize = 100.0, i.e., 1 world unit = 100 Mpc).
+    /// Lazily computed astrophysical properties derived from <see cref="Context"/>.
     /// </summary>
-    public GalaxyClusterProperties Properties => _cachedProperties ??= ComputeProperties();
+    public GalaxyClusterProperties Properties => GetProperties(Context);
 
     public double VirialRadiusMpc => Properties.VirialRadiusMpc;
     public double MassSolar => Properties.MassSolar;
@@ -116,47 +114,83 @@ public partial class GalaxyCluster : RefCounted
     public string DynamicalState => Properties.DynamicalState;
 
     /// <summary>
+    /// Computes physical properties for this cluster using the given <paramref name="context"/>.
+    /// Caches the result when <paramref name="context"/> matches <see cref="Context"/>.
+    /// </summary>
+    public GalaxyClusterProperties GetProperties(GenerationContext context)
+    {
+        if (_cachedProperties.HasValue && ReferenceEquals(context, _cachedPropertiesContext))
+            return _cachedProperties.Value;
+
+        GalaxyClusterProperties computed = ComputeProperties(context);
+        if (ReferenceEquals(context, Context))
+        {
+            _cachedProperties = computed;
+            _cachedPropertiesContext = context;
+        }
+        return computed;
+    }
+
+    /// <summary>
     /// Computes physical properties for this cluster using the given <paramref name="regionSize"/>
     /// (where 1 world unit equals 100 Mpc).
     /// </summary>
     public GalaxyClusterProperties GetProperties(float regionSize)
     {
-        if (Math.Abs(regionSize - GalaxyClusterChunk.DefaultRegionSize) < 1e-4f)
+        if (Math.Abs(regionSize - Context.GetSafeRegionSize()) < 1e-4f)
             return Properties;
 
-        return ComputeProperties(regionSize);
+        GenerationContext ctx = Context.Clone();
+        ctx.RegionSize = regionSize;
+        return ComputeProperties(ctx);
     }
 
-    private GalaxyClusterProperties ComputeProperties(float regionSize = GalaxyClusterChunk.DefaultRegionSize)
+    private GalaxyClusterProperties ComputeProperties(GenerationContext ctx)
     {
         ulong seed = Seed;
-        double safeRegionSize = Math.Max(regionSize, 1e-4);
+        double safeRegionSize = ctx.GetSafeRegionSize();
+        double universeAgeGyr = ctx.GetSafeUniverseAgeGyr();
+        double omegaMatter = ctx.GetSafeOmegaMatter();
+        double omegaLambda = ctx.GetSafeOmegaLambda();
+        double h0 = ctx.GetSafeHubbleConstantH0();
+        double h = h0 / 100.0;
+
+        double sqrtLambdaOverMatter = Math.Sqrt(omegaLambda / omegaMatter);
+        double asinhNow = Math.Asinh(sqrtLambdaOverMatter);
+        double criticalDensity = CriticalDensityH70 * (h / 0.70) * (h / 0.70);
+        double virialOverdensityCoeff = (4.0 / 3.0) * Math.PI * 200.0 * criticalDensity;
+
         double radiusMpc = AstronomicalUnits.ClusterUnitsToMpc(Radius / safeRegionSize);
         double elongation = Math.Max(1.0, Elongation);
 
         // 1. Equivalent spherical virial radius R_200 and halo mass M_200
         double virialRadiusMpc = radiusMpc * Math.Cbrt(elongation);
         double massScatter = Math.Clamp(SampleNormal(seed, StreamMass) * 0.08, -0.22, 0.22);
-        double massSolar = VirialOverdensityCoeff * virialRadiusMpc * virialRadiusMpc * virialRadiusMpc
-                           * Math.Pow(10.0, massScatter);
+        double massSolar = virialOverdensityCoeff * virialRadiusMpc * virialRadiusMpc * virialRadiusMpc
+                           * Math.Pow(10.0, massScatter)
+                           * Math.Max(ctx.ClusterMassScale, 0.01);
         double logM14 = Math.Log10(Math.Max(massSolar, 1e10) / 1e14);
 
-        // 2. Hierarchical Lambda-CDM formation redshift & lookback age (universe age = 13.0 Gyr)
+        // 2. Hierarchical Lambda-CDM formation redshift & lookback age
         // Massive and strongly elongated (merging) halos assemble later than smaller relaxed ones.
-        double ageScatter = Math.Clamp(SampleNormal(seed, StreamAge) * 0.16, -0.45, 0.45);
+        double ageScatterSigma = Math.Max(ctx.ClusterAgeScatter, 0.0);
+        double ageScatterClamp = Math.Max(ageScatterSigma * 2.8125, 0.0);
+        double ageScatter = ageScatterSigma > 0.0
+            ? Math.Clamp(SampleNormal(seed, StreamAge) * ageScatterSigma, -ageScatterClamp, ageScatterClamp)
+            : 0.0;
         double ln1PlusZ = 0.68 - 0.24 * logM14 - 0.18 * (elongation - 1.35) + ageScatter;
         double formationRedshift = Math.Clamp(Math.Exp(ln1PlusZ) - 1.0, 0.12, 4.5);
-        double cosmicTimeAtFormation = CosmicTimeGyr(formationRedshift);
+        double cosmicTimeAtFormation = CosmicTimeGyr(formationRedshift, universeAgeGyr, sqrtLambdaOverMatter, asinhNow);
         double ageGyr = Math.Clamp(
-            AstronomicalUnits.UniverseAgeGyr - cosmicTimeAtFormation,
+            universeAgeGyr - cosmicTimeAtFormation,
             0.25,
-            AstronomicalUnits.UniverseAgeGyr - 0.25
+            Math.Max(0.25, universeAgeGyr - 0.25)
         );
 
         // 3. ICM metallicity scaling positively with both cluster age (SN Ia enrichment) and halo mass (potential depth)
         double metScatter = Math.Clamp(SampleNormal(seed, StreamMetallicity) * 0.08, -0.22, 0.22);
         double feH = Math.Clamp(
-            -0.72 + 0.46 * (ageGyr / AstronomicalUnits.UniverseAgeGyr) + 0.16 * Math.Tanh(logM14 / 1.1) + metScatter,
+            -0.72 + 0.46 * (ageGyr / universeAgeGyr) + 0.16 * Math.Tanh(logM14 / 1.1) + metScatter + ctx.ClusterMetallicityOffsetDex,
             -1.10,
             0.05
         );
@@ -170,15 +204,18 @@ public partial class GalaxyCluster : RefCounted
         double darkMatterFraction = 1.0 - gasFraction - stellarFraction;
 
         // 5. Virial scaling relations (Evrard et al. 2008; Pratt et al. 2009)
-        double velocityDispersionKmS = 1082.9 * Math.Pow(0.70 * massSolar / 1e15, 0.3361);
+        double velocityDispersionKmS = 1082.9 * Math.Pow(h * massSolar / 1e15, 0.3361);
         double sigma1000 = velocityDispersionKmS / 1000.0;
         double icmTempKeV = 6.17 * sigma1000 * sigma1000;
         double xRayLuminosityErgS = 1e44 * Math.Pow(Math.Max(icmTempKeV, 0.05) / 3.0, 2.70);
 
         double richnessScatter = Math.Clamp(SampleNormal(seed, StreamRichness) * 0.08, -0.20, 0.20);
-        int estimatedGalaxyCount = Math.Max(
-            4,
-            (int)Math.Round(28.0 * Math.Pow(massSolar / 1e14, 0.85) * Math.Pow(10.0, richnessScatter))
+        int minGal = ctx.GetSafeMinGalaxiesPerCluster();
+        int maxGal = ctx.GetSafeMaxGalaxiesPerCluster();
+        int estimatedGalaxyCount = Math.Clamp(
+            (int)Math.Round(28.0 * Math.Pow(massSolar / 1e14, 0.85) * Math.Pow(10.0, richnessScatter) * Math.Max(ctx.ClusterRichnessScale, 0.01)),
+            minGal,
+            maxGal
         );
 
         string classification = massSolar switch
@@ -189,9 +226,9 @@ public partial class GalaxyCluster : RefCounted
             _ => "MASSIVE CLUSTER"
         };
 
-        string dynamicalState = (elongation < 1.30 && ageGyr > 6.5)
+        string dynamicalState = (elongation < 1.30 && ageGyr > universeAgeGyr * 0.5)
             ? "RELAXED"
-            : (elongation > 1.75 || ageGyr < 3.5)
+            : (elongation > 1.75 || ageGyr < universeAgeGyr * (3.5 / 13.0))
                 ? "MERGING"
                 : "SEMI-RELAXED";
 
@@ -217,10 +254,14 @@ public partial class GalaxyCluster : RefCounted
         );
     }
 
-    private static double CosmicTimeGyr(double redshift)
+    private static double CosmicTimeGyr(
+        double redshift,
+        double universeAgeGyr,
+        double sqrtLambdaOverMatter,
+        double asinhNow)
     {
         double a32 = Math.Pow(1.0 + Math.Max(redshift, 0.0), -1.5);
-        return AstronomicalUnits.UniverseAgeGyr * Math.Asinh(SqrtLambdaOverMatter * a32) / AsinhNow;
+        return universeAgeGyr * Math.Asinh(sqrtLambdaOverMatter * a32) / asinhNow;
     }
 
     private static double SampleNormal(ulong seed, ulong stream)

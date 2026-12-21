@@ -278,6 +278,22 @@ public static class AstronomicalUnits
     public static string FormatTemperatureKeV(double keV) =>
         $"{keV:F2} keV ({FormatScientific(KeVToKelvin(keV), 2)} K)";
 
+    public static string FormatScientificMath(double value, int decimals = 2)
+    {
+        if (value == 0.0 || double.IsNaN(value) || double.IsInfinity(value))
+            return value.ToString($"F{decimals}");
+
+        int exp = (int)Math.Floor(Math.Log10(Math.Abs(value)));
+        double mantissa = value / Math.Pow(10.0, exp);
+        return $"{mantissa.ToString($"F{decimals}")} \u00d7 10^{{{exp}}}";
+    }
+
+    public static string FormatSolarMassMath(double solarMasses, int decimals = 2) =>
+        $"{FormatScientificMath(solarMasses, decimals)} M_\u2609";
+
+    public static string FormatTemperatureKeVMath(double keV) =>
+        $"{keV:F2} keV ({FormatScientificMath(KeVToKelvin(keV), 2)} K)";
+
     public static string FormatParsecScale(double mpc, int decimals = 2)
     {
         double abs = Math.Abs(mpc);

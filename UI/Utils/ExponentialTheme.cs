@@ -220,17 +220,31 @@ public static class ExponentialTheme
         return label;
     }
 
-    public static Label AddKeyValueRow(VBoxContainer parent, string keyText)
+    public static MathLabel CreateMathLabel(
+        string text,
+        int fontSize,
+        Color color,
+        bool italic = false,
+        HorizontalAlignment alignment = HorizontalAlignment.Left) => new()
+    {
+        Text = text,
+        LabelFont = italic ? ItalicFont : RegularFont,
+        FontSize = fontSize,
+        FontColor = color,
+        HorizontalAlignment = alignment
+    };
+
+    public static MathLabel AddKeyValueRow(VBoxContainer parent, string keyText)
     {
         var row = new HBoxContainer();
         row.AddThemeConstantOverride("separation", KeyValueSeparation);
         parent.AddChild(row);
 
-        var keyLabel = CreateLabel(keyText, FontSizeBody, TextMuted);
+        var keyLabel = CreateMathLabel(keyText, FontSizeBody, TextMuted);
         keyLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         row.AddChild(keyLabel);
 
-        var valueLabel = CreateLabel("", FontSizeBody, TextPrimary, alignment: HorizontalAlignment.Right);
+        var valueLabel = CreateMathLabel("", FontSizeBody, TextPrimary, alignment: HorizontalAlignment.Right);
         row.AddChild(valueLabel);
 
         return valueLabel;

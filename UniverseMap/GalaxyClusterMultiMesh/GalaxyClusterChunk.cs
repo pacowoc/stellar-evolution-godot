@@ -38,6 +38,7 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
     private float[] _populatedBlends = [];
 
     public Vector3I Location { get; set; }
+    public GenerationContext Context { get; set; } = GenerationContext.Default;
     public float ChunkSize { get; set; } = DefaultChunkSize;
     public float RegionSize { get; set; } = DefaultRegionSize;
     public float DistanceFadeMax { get; set; } = 6.0f;
@@ -52,22 +53,49 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
     public GalaxyClusterChunk(
         GalaxyClusterChunkFactory factory,
         Vector3I location,
+        GenerationContext context,
+        float distanceFadeMax = 6.0f,
+        float distanceFadeStrength = 1.0f)
+    {
+        Location = location;
+        Context = context ?? GenerationContext.Default;
+        ChunkSize = Context.GetSafeChunkSize();
+        RegionSize = Context.GetSafeRegionSize();
+        DistanceFadeMax = distanceFadeMax;
+        DistanceFadeStrength = distanceFadeStrength;
+        Position = (Vector3)location * ChunkSize;
+
+        if (factory != null)
+        {
+            Clusters = factory.GenerateChunk(location, Context);
+        }
+    }
+
+    public GalaxyClusterChunk(
+        GalaxyClusterChunkFactory factory,
+        Vector3I location,
         long seed,
         float chunkSize = DefaultChunkSize,
         float regionSize = DefaultRegionSize,
         float distanceFadeMax = 6.0f,
         float distanceFadeStrength = 1.0f)
     {
+        GenerationContext context = GenerationContext.Default.Clone();
+        context.Seed = seed;
+        context.ChunkSize = chunkSize;
+        context.RegionSize = regionSize;
+
         Location = location;
-        ChunkSize = chunkSize;
-        RegionSize = regionSize;
+        Context = context;
+        ChunkSize = context.GetSafeChunkSize();
+        RegionSize = context.GetSafeRegionSize();
         DistanceFadeMax = distanceFadeMax;
         DistanceFadeStrength = distanceFadeStrength;
-        Position = (Vector3)location * chunkSize;
+        Position = (Vector3)location * ChunkSize;
 
         if (factory != null)
         {
-            Clusters = factory.GenerateChunk(location, seed);
+            Clusters = factory.GenerateChunk(location, context);
         }
     }
 
@@ -102,7 +130,9 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
             Mesh = _sphereMesh
         };
 
-        float halfExtent = 1.5f * ChunkSize + (MaxRadius / RegionSize) * MaxElongation;
+        float maxRadius = Mathf.Max(MaxRadius, Context.MaxClusterRadius);
+        float maxElongation = Mathf.Max(MaxElongation, Context.MaxClusterElongation);
+        float halfExtent = 1.5f * ChunkSize + (maxRadius / Mathf.Max(RegionSize, 0.0001f)) * maxElongation;
 
         mesh.CustomAabb = new Aabb(
             -Vector3.One * halfExtent,
@@ -266,8 +296,11 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
 
     public static float ComputeUnpopulatedAlpha(GalaxyCluster cluster)
     {
-        int count = Math.Clamp(cluster.EstimatedGalaxyCount, 4, Galaxy.MaxGalaxiesPerCluster);
-        float richnessT = Mathf.Clamp(Mathf.Log(count / 4.0f) / Mathf.Log(40.0f), 0.0f, 1.0f);
+        int minGal = cluster.Context.GetSafeMinGalaxiesPerCluster();
+        int maxGal = cluster.Context.GetSafeMaxGalaxiesPerCluster();
+        int count = Math.Clamp(cluster.EstimatedGalaxyCount, minGal, maxGal);
+        float denom = Math.Max(1.0f, Mathf.Log(Math.Max(2.0f, 160.0f / Math.Max(1, minGal))));
+        float richnessT = Mathf.Clamp(Mathf.Log(Math.Max(1.0f, (float)count / Math.Max(1, minGal))) / denom, 0.0f, 1.0f);
         return Mathf.Lerp(UnpopulatedMinAlpha, UnpopulatedMaxAlpha, richnessT);
     }
 

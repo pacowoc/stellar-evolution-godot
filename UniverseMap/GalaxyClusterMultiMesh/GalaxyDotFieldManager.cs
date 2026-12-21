@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Godot;
+using StellarEvolution.UI.Utils;
 
 namespace StellarEvolution.UniverseMap.GalaxyClusterMultiMesh;
 
@@ -25,16 +26,34 @@ public partial class GalaxyDotFieldManager : Node3D
     private const float FrustumExitMargin = 0.18f;
 
     [Export] public GalaxyClusterChunkManager? ChunkManager { get; set; }
-    [Export] public float GalaxyPopulateDistance { get; set; } = 3.0f;
-    [Export] public float GalaxyUnloadDistance { get; set; } = 3.25f;
+    [Export] public GenerationContext? ContextOverride { get; set; }
     [Export] public float GalaxyClickableDistance { get; set; } = 1.0f;
-    [Export] public int MaxPopulatedClusters { get; set; } = 96;
     [Export] public float BaseDotWorldSize { get; set; } = 0.0018f;
     [Export] public float MinAngularDotSize { get; set; } = 0.0022f;
     [Export] public float PickingRadiusMultiplier { get; set; } = 2.2f;
     [Export] public float IconMinSizePx { get; set; } = 10.0f;
     [Export] public float IconMaxSizePx { get; set; } = 26.0f;
     [Export] public float IconFadeStartDistance { get; set; } = 3.0f;
+
+    public GenerationContext Context => ContextOverride ?? ChunkManager?.Context ?? GenerationContext.Default;
+
+    public float GalaxyPopulateDistance
+    {
+        get => Context.GetSafeGalaxyPopulateDistance();
+        set => Context.GalaxyPopulateDistance = value;
+    }
+
+    public float GalaxyUnloadDistance
+    {
+        get => Context.GetSafeGalaxyUnloadDistance();
+        set => Context.GalaxyUnloadDistance = value;
+    }
+
+    public int MaxPopulatedClusters
+    {
+        get => Context.GetSafeMaxPopulatedClusters();
+        set => Context.MaxPopulatedClusters = value;
+    }
 
     [Signal] public delegate void ClusterInspectionEnteredEventHandler(GalaxyCluster cluster);
     [Signal] public delegate void ClusterInspectionExitedEventHandler();
@@ -115,6 +134,7 @@ public partial class GalaxyDotFieldManager : Node3D
         {
             ChunkManager.ClusterSelected += OnMotherClusterSelected;
             ChunkManager.SelectionCleared += OnMotherSelectionCleared;
+            ChunkManager.GenerationContextChanged += OnGenerationContextChanged;
         }
         else
         {
@@ -135,6 +155,7 @@ public partial class GalaxyDotFieldManager : Node3D
             }
             ChunkManager.ClusterSelected -= OnMotherClusterSelected;
             ChunkManager.SelectionCleared -= OnMotherSelectionCleared;
+            ChunkManager.GenerationContextChanged -= OnGenerationContextChanged;
         }
 
         if (_iconLayer != null && IsInstanceValid(_iconLayer))
@@ -296,16 +317,20 @@ public partial class GalaxyDotFieldManager : Node3D
         }
     }
 
+    private static float ComputeGalaxyPhysicalDiameterUnits(Galaxy g)
+    {
+        // Real physical effective diameter (2 * R_e) in cluster world units (1 unit = 100 Mpc = 100,000 kpc)
+        double diameterUnits = AstronomicalUnits.ConvertLength(
+            g.EffectiveRadiusKpc * 2.0,
+            LengthUnit.Kiloparsec,
+            LengthUnit.GalaxyClusterUnit
+        );
+        return Mathf.Max((float)diameterUnits, 1e-6f);
+    }
+
     private float ComputeDotDiameter(Galaxy g, Vector3 worldPos, Camera3D? camera, float scaleMult)
     {
-        float worldDiameter = BaseDotWorldSize * g.VisualDotScale;
-        if (camera != null && IsInstanceValid(camera))
-        {
-            float camDist = camera.GlobalPosition.DistanceTo(worldPos);
-            float relScale = Mathf.Clamp(g.VisualDotScale, 0.65f, 2.2f);
-            worldDiameter = Mathf.Max(worldDiameter, camDist * MinAngularDotSize * relScale);
-        }
-        return worldDiameter * scaleMult;
+        return ComputeGalaxyPhysicalDiameterUnits(g) * scaleMult;
     }
 
     public override void _Process(double delta)
@@ -342,6 +367,19 @@ public partial class GalaxyDotFieldManager : Node3D
         if (ChunkManager == null || !IsInstanceValid(ChunkManager) || !IsInspectingCluster)
             return;
 
+        if (@event is InputEventKey keyEvent &&
+            keyEvent.Pressed &&
+            !keyEvent.Echo &&
+            (keyEvent.Keycode == Key.Enter || keyEvent.Keycode == Key.KpEnter))
+        {
+            if (SelectedGalaxy != null)
+            {
+                EnterSelectedGalaxyScene();
+                GetViewport().SetInputAsHandled();
+            }
+            return;
+        }
+
         if (@event is InputEventMouseButton mouseButton)
         {
             if (mouseButton.ButtonIndex == MouseButton.Right && mouseButton.Pressed)
@@ -375,6 +413,91 @@ public partial class GalaxyDotFieldManager : Node3D
     private void OnMotherClusterSelected(GalaxyCluster cluster)
     {
         EnterClusterInspection(cluster, focusCamera: false);
+    }
+
+    public void EnterSelectedGalaxyScene()
+    {
+        Galaxy? galaxy = SelectedGalaxy;
+        if (ChunkManager == null || !IsInstanceValid(ChunkManager) || galaxy == null)
+            return;
+
+        Transform3D camTransform = Transform3D.Identity;
+        float camYaw = 0.0f;
+        float camPitch = 0.0f;
+        bool camSlowMode = true;
+
+        if (ChunkManager.TargetCamera is OrbitCamera orbitCamera && IsInstanceValid(orbitCamera))
+        {
+            camTransform = orbitCamera.Transform;
+            camYaw = orbitCamera.Yaw;
+            camPitch = orbitCamera.Pitch;
+            camSlowMode = orbitCamera.IsSlowMovementMode;
+        }
+        else if (GetActiveCamera() is Camera3D cam)
+        {
+            camTransform = cam.Transform;
+        }
+
+        UniverseMapState.SaveClusterSession(
+            ChunkManager.Context,
+            camTransform,
+            camYaw,
+            camPitch,
+            camSlowMode,
+            galaxy
+        );
+
+        Error err = GetTree().ChangeSceneToFile(UniverseMapState.GalaxyScenePath);
+        if (err != Error.Ok)
+        {
+            GD.PushError($"GalaxyDotFieldManager: Failed to open galaxy scene ({err}).");
+        }
+    }
+
+    public void RestoreSelection(GalaxyCluster cluster, int galaxyIndex)
+    {
+        if (ChunkManager == null || !IsInstanceValid(ChunkManager))
+            return;
+
+        _inspectedCluster = cluster;
+        _inspectedClusterSeed = cluster.Seed;
+        _hoveredGalaxyIndex = -1;
+        _isLeftMouseDown = false;
+
+        EnsureClusterPopulated(cluster);
+        ChunkManager.SetInspectionMode(true);
+
+        Galaxy? restoredGalaxy = null;
+        if (_populated.TryGetValue(_inspectedClusterSeed, out PopulatedCluster? entry) &&
+            galaxyIndex >= 0 &&
+            galaxyIndex < entry.Galaxies.Count)
+        {
+            _selectedGalaxyIndex = galaxyIndex;
+            restoredGalaxy = entry.Galaxies[galaxyIndex];
+        }
+        else
+        {
+            _selectedGalaxyIndex = -1;
+        }
+
+        _isDirty = true;
+        RebuildMultiMesh(GetActiveCamera());
+        _isDirty = false;
+
+        if (ChunkManager.TargetCamera is OrbitCamera orbitCamera && IsInstanceValid(orbitCamera))
+        {
+            Vector3 targetWorld = restoredGalaxy != null
+                ? ChunkManager.ToGlobal(restoredGalaxy.GetWorldPosition(ChunkManager.ChunkSize))
+                : ChunkManager.ToGlobal(cluster.GetWorldPosition(ChunkManager.ChunkSize));
+            orbitCamera.SetTarget(targetWorld, allowTargetZoom: restoredGalaxy == null);
+            orbitCamera.SetSlowMovementMode(true);
+        }
+
+        EmitSignal(SignalClusterInspectionEntered, cluster);
+        if (restoredGalaxy != null)
+        {
+            EmitSignal(SignalGalaxySelected, restoredGalaxy);
+        }
     }
 
     public void EnterClusterInspection(GalaxyCluster cluster, bool focusCamera = true)
@@ -452,6 +575,12 @@ public partial class GalaxyDotFieldManager : Node3D
             RefreshSingleGalaxyVisual(entry, prevSelected);
         }
 
+        if (_inspectedCluster != null && ChunkManager?.TargetCamera is OrbitCamera orbitCamera && IsInstanceValid(orbitCamera))
+        {
+            Vector3 worldPos = ChunkManager.ToGlobal(_inspectedCluster.GetWorldPosition(ChunkManager.ChunkSize));
+            orbitCamera.SetTarget(worldPos);
+        }
+
         EmitSignal(SignalGalaxyDeselected);
     }
 
@@ -463,20 +592,35 @@ public partial class GalaxyDotFieldManager : Node3D
         }
     }
 
+    private void OnGenerationContextChanged(GenerationContext context)
+    {
+        _populated.Clear();
+        _inspectedCluster = null;
+        _inspectedClusterSeed = 0;
+        _hoveredGalaxyIndex = -1;
+        _selectedGalaxyIndex = -1;
+        _isLeftMouseDown = false;
+        _isDirty = true;
+
+        if (_multiMesh != null)
+        {
+            _multiMesh.InstanceCount = 0;
+        }
+    }
+
     private void EnsureClusterPopulated(GalaxyCluster cluster)
     {
         ulong seed = cluster.Seed;
         if (_populated.ContainsKey(seed))
             return;
 
-        float regionSize = ChunkManager?.RegionSize ?? GalaxyClusterChunk.DefaultRegionSize;
         int clusterIndex = ChunkManager?.GetChunk(cluster.Chunk)?.Clusters.IndexOf(cluster) ?? -1;
         _populated[seed] = new PopulatedCluster
         {
             Cluster = cluster,
             ChunkCoord = cluster.Chunk,
             ClusterIndex = clusterIndex,
-            Galaxies = Galaxy.GenerateForCluster(cluster, regionSize)
+            Galaxies = Galaxy.GenerateForCluster(cluster, Context)
         };
         _isDirty = true;
     }
@@ -553,7 +697,7 @@ public partial class GalaxyDotFieldManager : Node3D
                     Cluster = cand.Cluster,
                     ChunkCoord = cand.ChunkCoord,
                     ClusterIndex = cand.ClusterIndex,
-                    Galaxies = Galaxy.GenerateForCluster(cand.Cluster, ChunkManager.RegionSize)
+                    Galaxies = Galaxy.GenerateForCluster(cand.Cluster, Context)
                 };
                 _isDirty = true;
             }
@@ -888,8 +1032,8 @@ public partial class GalaxyDotFieldManager : Node3D
         if (ChunkManager.FocusCameraOnSelect && ChunkManager.TargetCamera is OrbitCamera orbitCamera && IsInstanceValid(orbitCamera))
         {
             Vector3 worldPos = ChunkManager.ToGlobal(galaxy.GetWorldPosition(ChunkManager.ChunkSize));
-            float dotRadius = BaseDotWorldSize * galaxy.VisualDotScale;
-            orbitCamera.FocusOn(worldPos, dotRadius, distanceMultiplierOverride: 8.0f, minDistanceOverride: 0.02f);
+            float dotRadius = 0.5f * ComputeGalaxyPhysicalDiameterUnits(galaxy);
+            orbitCamera.FocusOn(worldPos, dotRadius, distanceMultiplierOverride: 8.0f, minDistanceOverride: 0.02f, allowTargetZoom: false);
         }
 
         EmitSignal(SignalGalaxySelected, galaxy);

@@ -6,22 +6,6 @@ namespace StellarEvolution.UniverseMap.GalaxyClusterMultiMesh;
 
 public partial class GalaxyClusterChunkFactory : Node3D
 {
-    public const int CellsPerAxis = 27;
-    public const int Octaves = 3;
-    public const float DensityThreshold = 0.05f;
-    public const float DensityPower = 2.5f;
-    public const float MaxClusterProbability = 1.0f;
-
-    public const float MinRadius = 0.5f;
-    public const float RadiusDecay = 0.2f;
-    public const float MaxRadius = 3.0f;
-    public const float PositionJitter = 1.0f;
-
-    public const float MinElongation = 1.0f;
-    public const float MaxElongation = 2.5f;
-
-    public const float AlignmentStrength = 0.7f;
-
     public const int WorkgroupSize = 8;
     public const int ClusterGpuStride = 64;
     public const int ClusterCountSize = 4;
@@ -35,6 +19,7 @@ public partial class GalaxyClusterChunkFactory : Node3D
     private Rid _paramsBuffer;
     private Rid _uniformSet;
 
+    private int _allocatedCellsPerAxis = -1;
     private bool _isInitialized = false;
 
     public override void _Ready()
@@ -48,13 +33,22 @@ public partial class GalaxyClusterChunkFactory : Node3D
     }
 
     /// <summary>
-    /// Ensures that the GPU compute device, shader pipeline, and buffers are ready.
+    /// Ensures that the GPU compute device, shader pipeline, and buffers are ready
+    /// for the requested <paramref name="cellsPerAxis"/> resolution.
     /// Can be safely called before or after node is added to the scene tree.
     /// </summary>
-    public bool EnsureInitialized()
+    public bool EnsureInitialized(int cellsPerAxis = 27)
     {
-        if (_isInitialized && _rd != null && _pipeline.IsValid && _uniformSet.IsValid)
-            return true;
+        int clampedCells = Math.Clamp(cellsPerAxis, 1, 64);
+
+        if (_isInitialized && _rd != null && _pipeline.IsValid)
+        {
+            if (_allocatedCellsPerAxis != clampedCells || !_uniformSet.IsValid)
+            {
+                EnsureClusterBuffers(clampedCells);
+            }
+            return _uniformSet.IsValid;
+        }
 
         _rd = RenderingServer.CreateLocalRenderingDevice();
         if (_rd == null)
@@ -91,25 +85,44 @@ public partial class GalaxyClusterChunkFactory : Node3D
             return false;
         }
 
-        SetupClusterBuffers();
         SetupParamsBuffer();
-        SetupUniformSet();
+        EnsureClusterBuffers(clampedCells);
 
         _isInitialized = _uniformSet.IsValid;
         return _isInitialized;
     }
 
-    private void SetupClusterBuffers()
+    private void EnsureClusterBuffers(int cellsPerAxis)
     {
         if (_rd == null)
             return;
 
-        int maxClusters = CellsPerAxis * CellsPerAxis * CellsPerAxis;
+        if (_allocatedCellsPerAxis == cellsPerAxis && _clusterBuffer.IsValid && _clusterCountBuffer.IsValid && _uniformSet.IsValid)
+            return;
 
+        if (_uniformSet.IsValid)
+        {
+            _rd.FreeRid(_uniformSet);
+            _uniformSet = new Rid();
+        }
+
+        if (_clusterBuffer.IsValid)
+        {
+            _rd.FreeRid(_clusterBuffer);
+            _clusterBuffer = new Rid();
+        }
+
+        int maxClusters = cellsPerAxis * cellsPerAxis * cellsPerAxis;
         _clusterBuffer = _rd.StorageBufferCreate((uint)(maxClusters * ClusterGpuStride));
 
-        byte[] countData = BitConverter.GetBytes(0);
-        _clusterCountBuffer = _rd.StorageBufferCreate(ClusterCountSize, countData);
+        if (!_clusterCountBuffer.IsValid)
+        {
+            byte[] countData = BitConverter.GetBytes(0);
+            _clusterCountBuffer = _rd.StorageBufferCreate(ClusterCountSize, countData);
+        }
+
+        _allocatedCellsPerAxis = cellsPerAxis;
+        SetupUniformSet();
     }
 
     private void SetupParamsBuffer()
@@ -117,11 +130,11 @@ public partial class GalaxyClusterChunkFactory : Node3D
         if (_rd == null)
             return;
 
-        byte[] data = CreateComputeParams(Vector3I.Zero, 0);
+        byte[] data = CreateComputeParams(Vector3I.Zero, GenerationContext.Default);
         _paramsBuffer = _rd.StorageBufferCreate((uint)data.Length, data);
     }
 
-    private static byte[] CreateComputeParams(Vector3I chunkCoordinate, long seed)
+    private static byte[] CreateComputeParams(Vector3I chunkCoordinate, GenerationContext context)
     {
         var buffer = new List<byte>(144);
 
@@ -135,10 +148,17 @@ public partial class GalaxyClusterChunkFactory : Node3D
             buffer.AddRange(BitConverter.GetBytes(value));
         }
 
+        int cellsPerAxis = context.GetClampedCellsPerAxis();
+        int octaves = context.GetSafeOctaves();
+        float minRadius = Mathf.Max(context.MinClusterRadius, 0.001f);
+        float maxRadius = Mathf.Max(minRadius, context.MaxClusterRadius);
+        float minElong = Mathf.Max(context.MinClusterElongation, 0.01f);
+        float maxElong = Mathf.Max(minElong, context.MaxClusterElongation);
+
         // basic: seed, octaves, cells_per_axis, padding
-        AddInt((int)seed);
-        AddInt(Octaves);
-        AddInt(CellsPerAxis);
+        AddInt((int)context.Seed);
+        AddInt(octaves);
+        AddInt(cellsPerAxis);
         AddInt(0);
 
         // chunk: chunk.x, chunk.y, chunk.z, padding
@@ -148,43 +168,43 @@ public partial class GalaxyClusterChunkFactory : Node3D
         AddInt(0);
 
         // volume (size xyz, padding)
-        AddFloat(1.0f);
-        AddFloat(1.0f);
-        AddFloat(1.0f);
+        AddFloat(context.VolumeScale.X);
+        AddFloat(context.VolumeScale.Y);
+        AddFloat(context.VolumeScale.Z);
         AddFloat(0.0f);
 
         // origin (xyz, padding)
-        AddFloat(0.0f);
-        AddFloat(0.0f);
-        AddFloat(0.0f);
+        AddFloat(context.FieldOrigin.X);
+        AddFloat(context.FieldOrigin.Y);
+        AddFloat(context.FieldOrigin.Z);
         AddFloat(0.0f);
 
         // generation (position_jitter, padding)
-        AddFloat(PositionJitter);
+        AddFloat(Mathf.Clamp(context.PositionJitter, 0.0f, 1.0f));
         AddFloat(0.0f);
         AddFloat(0.0f);
         AddFloat(0.0f);
 
         // density (threshold, power, max_probability, padding)
-        AddFloat(DensityThreshold);
-        AddFloat(DensityPower);
-        AddFloat(MaxClusterProbability);
+        AddFloat(context.DensityThreshold);
+        AddFloat(Mathf.Max(context.DensityPower, 0.01f));
+        AddFloat(Mathf.Clamp(context.MaxClusterProbability, 0.0f, 1.0f));
         AddFloat(0.0f);
 
         // radius (min_radius, radius_decay, max_radius, padding)
-        AddFloat(MinRadius);
-        AddFloat(RadiusDecay);
-        AddFloat(MaxRadius);
+        AddFloat(minRadius);
+        AddFloat(Mathf.Max(context.ClusterRadiusDecay, 0.0001f));
+        AddFloat(maxRadius);
         AddFloat(0.0f);
 
         // shape (min_elongation, max_elongation, padding)
-        AddFloat(MinElongation);
-        AddFloat(MaxElongation);
+        AddFloat(minElong);
+        AddFloat(maxElong);
         AddFloat(0.0f);
         AddFloat(0.0f);
 
         // alignment (alignment_strength, padding)
-        AddFloat(AlignmentStrength);
+        AddFloat(Mathf.Clamp(context.FilamentAlignmentStrength, 0.0f, 1.0f));
         AddFloat(0.0f);
         AddFloat(0.0f);
         AddFloat(0.0f);
@@ -231,12 +251,13 @@ public partial class GalaxyClusterChunkFactory : Node3D
         }
     }
 
-    private byte[] GenerateChunkInGPU(Vector3I chunkCoordinate, long seed)
+    private byte[] GenerateChunkInGPU(Vector3I chunkCoordinate, GenerationContext context)
     {
-        if (_rd == null || !EnsureInitialized())
+        int cellsPerAxis = context.GetClampedCellsPerAxis();
+        if (_rd == null || !EnsureInitialized(cellsPerAxis))
             return [];
 
-        byte[] parameters = CreateComputeParams(chunkCoordinate, seed);
+        byte[] parameters = CreateComputeParams(chunkCoordinate, context);
         _rd.BufferUpdate(_paramsBuffer, 0, (uint)parameters.Length, parameters);
 
         byte[] zero = BitConverter.GetBytes(0);
@@ -246,7 +267,7 @@ public partial class GalaxyClusterChunkFactory : Node3D
         _rd.ComputeListBindComputePipeline(computeList, _pipeline);
         _rd.ComputeListBindUniformSet(computeList, _uniformSet, 0);
 
-        int groups = Mathf.Max(1, Mathf.CeilToInt((float)CellsPerAxis / WorkgroupSize));
+        int groups = Mathf.Max(1, Mathf.CeilToInt((float)cellsPerAxis / WorkgroupSize));
         _rd.ComputeListDispatch(computeList, (uint)groups, (uint)groups, (uint)groups);
         _rd.ComputeListEnd();
 
@@ -261,7 +282,7 @@ public partial class GalaxyClusterChunkFactory : Node3D
         if (clusterCount == 0)
             return [];
 
-        int maxClusters = CellsPerAxis * CellsPerAxis * CellsPerAxis;
+        int maxClusters = cellsPerAxis * cellsPerAxis * cellsPerAxis;
         if (clusterCount > maxClusters)
         {
             clusterCount = (uint)maxClusters;
@@ -270,11 +291,11 @@ public partial class GalaxyClusterChunkFactory : Node3D
         return _rd.BufferGetData(_clusterBuffer, 0, clusterCount * ClusterGpuStride);
     }
 
-    public List<GalaxyCluster> GenerateChunk(Vector3I chunkCoordinate, long seed)
+    public List<GalaxyCluster> GenerateChunk(Vector3I chunkCoordinate, GenerationContext context)
     {
         List<GalaxyCluster> result = [];
 
-        byte[] data = GenerateChunkInGPU(chunkCoordinate, seed);
+        byte[] data = GenerateChunkInGPU(chunkCoordinate, context);
         if (data.Length == 0)
             return result;
 
@@ -313,12 +334,20 @@ public partial class GalaxyClusterChunkFactory : Node3D
                     orientation,
                     elongation,
                     chunkCoordinate,
-                    cellLocation
+                    cellLocation,
+                    context
                 )
             );
         }
 
         return result;
+    }
+
+    public List<GalaxyCluster> GenerateChunk(Vector3I chunkCoordinate, long seed)
+    {
+        GenerationContext context = GenerationContext.Default.Clone();
+        context.Seed = seed;
+        return GenerateChunk(chunkCoordinate, context);
     }
 
     public void Cleanup()
@@ -351,6 +380,7 @@ public partial class GalaxyClusterChunkFactory : Node3D
         _paramsBuffer = new Rid();
         _pipeline = new Rid();
         _computeShader = new Rid();
+        _allocatedCellsPerAxis = -1;
         _isInitialized = false;
     }
 }
