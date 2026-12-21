@@ -61,7 +61,7 @@ public partial class GenerationContext : Resource
 
     [ExportGroup("Streaming & Population Limits")]
     [Export] public int ChunkSpawnDistance { get; set; } = 5;
-    [Export] public int ChunkDespawnDistance { get; set; } = 6;
+    [Export] public int ChunkDespawnDistance { get; set; } = 7;
     [Export] public float GalaxyPopulateDistance { get; set; } = 3.0f;
     [Export] public float GalaxyUnloadDistance { get; set; } = 3.25f;
     [Export] public int MaxPopulatedClusters { get; set; } = 96;
@@ -127,8 +127,10 @@ public partial class GenerationContext : Resource
     public double GetSafeHubbleConstantH0() => Math.Max(HubbleConstantH0, 1.0);
     public int GetSafeMinGalaxiesPerCluster() => Math.Max(1, MinGalaxiesPerCluster);
     public int GetSafeMaxGalaxiesPerCluster() => Math.Max(GetSafeMinGalaxiesPerCluster(), MaxGalaxiesPerCluster);
-    public int GetSafeChunkSpawnDistance() => Math.Max(0, ChunkSpawnDistance);
-    public int GetSafeChunkDespawnDistance() => Math.Max(GetSafeChunkSpawnDistance(), ChunkDespawnDistance);
+    public int GetSafeChunkRenderDistance() => Math.Max(0, ChunkSpawnDistance);
+    public int GetSafeChunkLoadDistance() => GetSafeChunkRenderDistance() + 1;
+    public int GetSafeChunkSpawnDistance() => GetSafeChunkRenderDistance();
+    public int GetSafeChunkDespawnDistance() => Math.Max(GetSafeChunkLoadDistance(), ChunkDespawnDistance);
     public float GetSafeGalaxyPopulateDistance() => Mathf.Max(GalaxyPopulateDistance, 0.01f);
     public float GetSafeGalaxyUnloadDistance() => Mathf.Max(GetSafeGalaxyPopulateDistance(), GalaxyUnloadDistance);
     public int GetSafeMaxPopulatedClusters() => Math.Max(1, MaxPopulatedClusters);

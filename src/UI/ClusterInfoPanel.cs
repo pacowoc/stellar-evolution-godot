@@ -50,6 +50,8 @@ public partial class ClusterInfoPanel : PanelContainer
     private GalaxyCluster? _selectedCluster;
     private Galaxy? _selectedGalaxy;
     private Tween? _activeTween;
+    private UiSidebar? _sidebar;
+    private const string SidebarId = "cluster_info";
 
     private bool _isDragging;
     private Vector2 _dragOffset = Vector2.Zero;
@@ -75,6 +77,9 @@ public partial class ClusterInfoPanel : PanelContainer
         MouseFilter = MouseFilterEnum.Stop;
         FocusMode = FocusModeEnum.None;
         Visible = false;
+
+        _sidebar = new UiSidebar { Name = "ClusterUiSidebar" };
+        GetParent()?.CallDeferred(Node.MethodName.AddChild, _sidebar);
 
         if (_chunkManager == null)
         {
@@ -161,10 +166,25 @@ public partial class ClusterInfoPanel : PanelContainer
 
     public override void _UnhandledInput(InputEvent @event)
     {
-        if (!Visible)
+        if (@event is not InputEventKey keyEvent || !keyEvent.Pressed || keyEvent.Echo)
             return;
 
-        if (@event is not InputEventKey keyEvent || !keyEvent.Pressed || keyEvent.Echo)
+        bool isMinimized = _sidebar != null && _sidebar.IsMinimized(SidebarId);
+        if (keyEvent.Keycode == Key.H && (_selectedCluster != null || _selectedGalaxy != null))
+        {
+            if (isMinimized)
+            {
+                _sidebar!.RestorePanel(SidebarId);
+            }
+            else if (Visible)
+            {
+                MinimizeToSidebar();
+            }
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+
+        if (!Visible && !isMinimized)
             return;
 
         if (keyEvent.Keycode == Key.Backspace && _selectedGalaxy != null)
@@ -191,7 +211,14 @@ public partial class ClusterInfoPanel : PanelContainer
         _selectedCluster = cluster;
         _selectedGalaxy = null;
         PopulateClusterFields(cluster);
-        AnimateOpenOrPulse();
+        if (_sidebar != null && _sidebar.IsMinimized(SidebarId))
+        {
+            _sidebar.UpdateMinimizedTitle(SidebarId, GetSidebarTitle());
+        }
+        else
+        {
+            AnimateOpenOrPulse();
+        }
     }
 
     public void ShowGalaxy(Galaxy galaxy)
@@ -199,16 +226,49 @@ public partial class ClusterInfoPanel : PanelContainer
         _selectedCluster = galaxy.MotherCluster;
         _selectedGalaxy = galaxy;
         PopulateGalaxyFields(galaxy);
-        AnimateOpenOrPulse();
+        if (_sidebar != null && _sidebar.IsMinimized(SidebarId))
+        {
+            _sidebar.UpdateMinimizedTitle(SidebarId, GetSidebarTitle());
+        }
+        else
+        {
+            AnimateOpenOrPulse();
+        }
     }
 
-    public void HidePanel()
+    private string GetSidebarTitle() =>
+        _selectedGalaxy != null ? _selectedGalaxy.Name : (_selectedCluster?.Name ?? "Cluster Info");
+
+    public void MinimizeToSidebar()
     {
-        if (!Visible)
+        if (_sidebar == null)
             return;
 
         KillTween();
         _isDragging = false;
+        _sidebar.MinimizePanel(
+            SidebarId,
+            GetSidebarTitle(),
+            this,
+            onRestored: () =>
+            {
+                Color mod = Modulate;
+                mod.A = 1.0f;
+                Modulate = mod;
+                UpdateCameraDistance();
+            }
+        );
+    }
+
+    public void HidePanel()
+    {
+        bool isMinimized = _sidebar != null && _sidebar.IsMinimized(SidebarId);
+        if (!Visible && !isMinimized)
+            return;
+
+        KillTween();
+        _isDragging = false;
+        _sidebar?.RemoveMinimized(SidebarId);
 
         if (_galaxyManager != null && IsInstanceValid(_galaxyManager) && _galaxyManager.IsInspectingCluster)
         {
@@ -218,6 +278,14 @@ public partial class ClusterInfoPanel : PanelContainer
         if (_chunkManager != null && IsInstanceValid(_chunkManager))
         {
             _chunkManager.ClearSelection();
+        }
+
+        if (isMinimized)
+        {
+            Visible = false;
+            _selectedCluster = null;
+            _selectedGalaxy = null;
+            return;
         }
 
         _activeTween = CreateTween();
@@ -520,7 +588,14 @@ public partial class ClusterInfoPanel : PanelContainer
         _nameLabel.MouseFilter = MouseFilterEnum.Ignore;
         titleBox.AddChild(_nameLabel);
 
-        header.AddChild(ExponentialTheme.CreateCloseButton(HidePanel));
+        var headerButtons = new HBoxContainer
+        {
+            SizeFlagsVertical = SizeFlags.ShrinkBegin
+        };
+        headerButtons.AddThemeConstantOverride("separation", 2);
+        headerButtons.AddChild(ExponentialTheme.CreateMinimizeButton(MinimizeToSidebar));
+        headerButtons.AddChild(ExponentialTheme.CreateCloseButton(HidePanel));
+        header.AddChild(headerButtons);
 
         rootVBox.AddChild(ExponentialTheme.CreateHairlineSeparator());
 

@@ -1,14 +1,40 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Godot;
 
 namespace StellarEvolution.UniverseMap.GalaxyClusterMultiMesh;
+
+public readonly record struct RawClusterData(
+    Vector3 Position,
+    float Radius,
+    float Elongation,
+    Quaternion Orientation,
+    Vector3I CellLocation
+);
+
+public readonly record struct CompletedChunkData(
+    Vector3I ChunkCoord,
+    int GenerationVersion,
+    RawClusterData[] Clusters
+);
 
 public partial class GalaxyClusterChunkFactory : Node3D
 {
     public const int WorkgroupSize = 8;
     public const int ClusterGpuStride = 64;
     public const int ClusterCountSize = 4;
+
+    private sealed class ChunkComputeRequest
+    {
+        public required Vector3I ChunkCoord { get; init; }
+        public required int GenerationVersion { get; init; }
+        public required int CellsPerAxis { get; init; }
+        public required byte[] ParamBytes { get; init; }
+        public TaskCompletionSource<RawClusterData[]>? SyncWaiter { get; init; }
+    }
 
     private RenderingDevice? _rd = null;
 
@@ -20,7 +46,16 @@ public partial class GalaxyClusterChunkFactory : Node3D
     private Rid _uniformSet;
 
     private int _allocatedCellsPerAxis = -1;
-    private bool _isInitialized = false;
+    private volatile bool _isInitialized = false;
+
+    private readonly object _queueLock = new();
+    private readonly Dictionary<Vector3I, ChunkComputeRequest> _pendingRequests = [];
+    private readonly ConcurrentQueue<CompletedChunkData> _completedQueue = new();
+    private Thread? _workerThread;
+    private volatile bool _stopping;
+    private Vector3I _priorityCenter;
+    private int _activeLoadDistance = 6;
+    private int _activeGenerationVersion;
 
     public override void _Ready()
     {
@@ -33,28 +68,20 @@ public partial class GalaxyClusterChunkFactory : Node3D
     }
 
     /// <summary>
-    /// Ensures that the GPU compute device, shader pipeline, and buffers are ready
-    /// for the requested <paramref name="cellsPerAxis"/> resolution.
-    /// Can be safely called before or after node is added to the scene tree.
+    /// Loads SPIR-V on the calling (main) thread and starts the dedicated background worker thread
+    /// that creates, exclusively owns, and disposes the local <see cref="RenderingDevice"/>
+    /// (satisfying Godot's <c>render_thread_id</c> check).
     /// </summary>
     public bool EnsureInitialized(int cellsPerAxis = 27)
     {
         int clampedCells = Math.Clamp(cellsPerAxis, 1, 64);
 
-        if (_isInitialized && _rd != null && _pipeline.IsValid)
-        {
-            if (_allocatedCellsPerAxis != clampedCells || !_uniformSet.IsValid)
-            {
-                EnsureClusterBuffers(clampedCells);
-            }
-            return _uniformSet.IsValid;
-        }
+        if (_isInitialized && _workerThread != null && _workerThread.IsAlive)
+            return true;
 
-        _rd = RenderingServer.CreateLocalRenderingDevice();
-        if (_rd == null)
+        if (_workerThread != null && !_workerThread.IsAlive)
         {
-            GD.PushError("GalaxyClusterChunkFactory: RenderingDevice unavailable.");
-            return false;
+            Cleanup();
         }
 
         RDShaderFile? shaderFile = GD.Load<RDShaderFile>("res://src/shaders/compute_clusters.glsl");
@@ -68,6 +95,48 @@ public partial class GalaxyClusterChunkFactory : Node3D
         if (spirv == null)
         {
             GD.PushError("GalaxyClusterChunkFactory: Failed to get SPIR-V for compute shader.");
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(spirv.CompileErrorCompute))
+        {
+            GD.PushError($"GalaxyClusterChunkFactory: Compute shader compile error: {spirv.CompileErrorCompute}");
+            return false;
+        }
+
+        _stopping = false;
+        var initReady = new ManualResetEventSlim(false);
+        bool initSucceeded = false;
+
+        _workerThread = new Thread(() => WorkerLoop(spirv, clampedCells, initReady, ref initSucceeded))
+        {
+            IsBackground = true,
+            Name = "GalaxyClusterGpuWorker"
+        };
+        _workerThread.Start();
+
+        bool signaled = initReady.Wait(5000);
+        initReady.Dispose();
+
+        if (!signaled || !initSucceeded)
+        {
+            if (!signaled)
+            {
+                GD.PushError("GalaxyClusterChunkFactory: Timed out initializing GPU worker thread.");
+            }
+            Cleanup();
+            return false;
+        }
+
+        return true;
+    }
+
+    private bool InitializeOnWorkerThread(RDShaderSpirV spirv, int initialCellsPerAxis)
+    {
+        _rd = RenderingServer.CreateLocalRenderingDevice();
+        if (_rd == null)
+        {
+            GD.PushError("GalaxyClusterChunkFactory: RenderingDevice unavailable.");
             return false;
         }
 
@@ -86,13 +155,249 @@ public partial class GalaxyClusterChunkFactory : Node3D
         }
 
         SetupParamsBuffer();
-        EnsureClusterBuffers(clampedCells);
-
-        _isInitialized = _uniformSet.IsValid;
-        return _isInitialized;
+        EnsureClusterBuffersOnOwnerThread(initialCellsPerAxis);
+        return _uniformSet.IsValid;
     }
 
-    private void EnsureClusterBuffers(int cellsPerAxis)
+    /// <summary>
+    /// Updates the worker's priority center and drops stale or out-of-range pending requests.
+    /// </summary>
+    public void UpdatePriorityCenter(Vector3I center, int loadDistance, int generationVersion)
+    {
+        int loadRadiusSq = loadDistance * loadDistance;
+        lock (_queueLock)
+        {
+            _priorityCenter = center;
+            _activeLoadDistance = loadDistance;
+            _activeGenerationVersion = generationVersion;
+
+            if (_pendingRequests.Count == 0)
+                return;
+
+            List<Vector3I> toDrop = [];
+            foreach (KeyValuePair<Vector3I, ChunkComputeRequest> kvp in _pendingRequests)
+            {
+                ChunkComputeRequest req = kvp.Value;
+                if (req.SyncWaiter != null)
+                    continue;
+
+                Vector3I diff = req.ChunkCoord - center;
+                int distSq = diff.X * diff.X + diff.Y * diff.Y + diff.Z * diff.Z;
+                if (req.GenerationVersion != generationVersion || distSq > loadRadiusSq)
+                {
+                    toDrop.Add(kvp.Key);
+                }
+            }
+
+            foreach (Vector3I key in toDrop)
+            {
+                _pendingRequests.Remove(key);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Cancels all non-synchronous queued chunk requests and drains completed results from prior versions.
+    /// </summary>
+    public void CancelAllPending(int newGenerationVersion)
+    {
+        lock (_queueLock)
+        {
+            _activeGenerationVersion = newGenerationVersion;
+
+            if (_pendingRequests.Count > 0)
+            {
+                List<Vector3I> toDrop = [];
+                foreach (KeyValuePair<Vector3I, ChunkComputeRequest> kvp in _pendingRequests)
+                {
+                    if (kvp.Value.SyncWaiter == null)
+                    {
+                        toDrop.Add(kvp.Key);
+                    }
+                }
+
+                foreach (Vector3I key in toDrop)
+                {
+                    _pendingRequests.Remove(key);
+                }
+            }
+        }
+
+        while (_completedQueue.TryDequeue(out _))
+        {
+        }
+    }
+
+    /// <summary>
+    /// Enqueues a chunk for asynchronous GPU generation on the worker thread.
+    /// Parameters are serialized on the caller's (main) thread so the worker touches no Godot Resources.
+    /// </summary>
+    public bool EnqueueChunk(Vector3I chunkCoord, GenerationContext context, int generationVersion)
+    {
+        int cellsPerAxis = context.GetClampedCellsPerAxis();
+        if (!EnsureInitialized(cellsPerAxis))
+            return false;
+
+        byte[] paramBytes = CreateComputeParams(chunkCoord, context);
+        var request = new ChunkComputeRequest
+        {
+            ChunkCoord = chunkCoord,
+            GenerationVersion = generationVersion,
+            CellsPerAxis = cellsPerAxis,
+            ParamBytes = paramBytes
+        };
+
+        lock (_queueLock)
+        {
+            if (_stopping)
+                return false;
+
+            if (_pendingRequests.ContainsKey(chunkCoord))
+                return true;
+
+            _pendingRequests[chunkCoord] = request;
+            Monitor.Pulse(_queueLock);
+        }
+
+        return true;
+    }
+
+    public bool TryDequeueCompleted(out CompletedChunkData result)
+    {
+        return _completedQueue.TryDequeue(out result);
+    }
+
+    private void WorkerLoop(RDShaderSpirV spirv, int initialCellsPerAxis, ManualResetEventSlim initReady, ref bool initSucceeded)
+    {
+        try
+        {
+            bool ok = false;
+            try
+            {
+                ok = InitializeOnWorkerThread(spirv, initialCellsPerAxis);
+            }
+            catch (Exception ex)
+            {
+                GD.PushError($"GalaxyClusterChunkFactory: Failed to initialize worker RenderingDevice: {ex.Message}");
+                ok = false;
+            }
+
+            _isInitialized = ok;
+            initSucceeded = ok;
+            try
+            {
+                initReady.Set();
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
+            if (!ok)
+                return;
+
+            while (true)
+            {
+                ChunkComputeRequest? nextRequest = null;
+
+                lock (_queueLock)
+                {
+                    while (!_stopping && _pendingRequests.Count == 0)
+                    {
+                        Monitor.Wait(_queueLock);
+                    }
+
+                    if (_stopping)
+                        break;
+
+                    // Prioritize synchronous waiters first, then closest pending chunk to _priorityCenter
+                    Vector3I bestKey = default;
+                    int bestDistSq = int.MaxValue;
+                    bool found = false;
+
+                    foreach (KeyValuePair<Vector3I, ChunkComputeRequest> kvp in _pendingRequests)
+                    {
+                        ChunkComputeRequest req = kvp.Value;
+                        if (req.SyncWaiter != null)
+                        {
+                            bestKey = kvp.Key;
+                            nextRequest = req;
+                            found = true;
+                            break;
+                        }
+
+                        Vector3I diff = req.ChunkCoord - _priorityCenter;
+                        int distSq = diff.X * diff.X + diff.Y * diff.Y + diff.Z * diff.Z;
+                        if (!found || distSq < bestDistSq)
+                        {
+                            bestDistSq = distSq;
+                            bestKey = kvp.Key;
+                            nextRequest = req;
+                            found = true;
+                        }
+                    }
+
+                    if (found)
+                    {
+                        _pendingRequests.Remove(bestKey);
+                    }
+                }
+
+                if (nextRequest == null)
+                    continue;
+
+                if (nextRequest.SyncWaiter == null)
+                {
+                    int currentVersion;
+                    lock (_queueLock)
+                    {
+                        currentVersion = _activeGenerationVersion;
+                    }
+                    if (nextRequest.GenerationVersion != currentVersion)
+                        continue;
+                }
+
+                RawClusterData[] clusters;
+                try
+                {
+                    clusters = ExecuteChunkOnWorkerGpu(nextRequest.CellsPerAxis, nextRequest.ParamBytes);
+                }
+                catch (Exception ex)
+                {
+                    GD.PushError($"GalaxyClusterChunkFactory: Worker GPU error for chunk {nextRequest.ChunkCoord}: {ex.Message}");
+                    clusters = [];
+                }
+
+                if (nextRequest.SyncWaiter != null)
+                {
+                    nextRequest.SyncWaiter.TrySetResult(clusters);
+                }
+                else
+                {
+                    bool stillValid;
+                    lock (_queueLock)
+                    {
+                        stillValid = !_stopping && nextRequest.GenerationVersion == _activeGenerationVersion;
+                    }
+
+                    if (stillValid)
+                    {
+                        _completedQueue.Enqueue(new CompletedChunkData(
+                            nextRequest.ChunkCoord,
+                            nextRequest.GenerationVersion,
+                            clusters
+                        ));
+                    }
+                }
+            }
+        }
+        finally
+        {
+            FreeResourcesOnOwnerThread();
+        }
+    }
+
+    private void EnsureClusterBuffersOnOwnerThread(int cellsPerAxis)
     {
         if (_rd == null)
             return;
@@ -251,13 +556,18 @@ public partial class GalaxyClusterChunkFactory : Node3D
         }
     }
 
-    private byte[] GenerateChunkInGPU(Vector3I chunkCoordinate, GenerationContext context)
+    /// <summary>
+    /// Executes compute dispatch, submit, sync, and readback strictly on the worker thread.
+    /// </summary>
+    private RawClusterData[] ExecuteChunkOnWorkerGpu(int cellsPerAxis, byte[] parameters)
     {
-        int cellsPerAxis = context.GetClampedCellsPerAxis();
-        if (_rd == null || !EnsureInitialized(cellsPerAxis))
+        if (_rd == null)
             return [];
 
-        byte[] parameters = CreateComputeParams(chunkCoordinate, context);
+        EnsureClusterBuffersOnOwnerThread(cellsPerAxis);
+        if (!_uniformSet.IsValid)
+            return [];
+
         _rd.BufferUpdate(_paramsBuffer, 0, (uint)parameters.Length, parameters);
 
         byte[] zero = BitConverter.GetBytes(0);
@@ -267,7 +577,7 @@ public partial class GalaxyClusterChunkFactory : Node3D
         _rd.ComputeListBindComputePipeline(computeList, _pipeline);
         _rd.ComputeListBindUniformSet(computeList, _uniformSet, 0);
 
-        int groups = Mathf.Max(1, Mathf.CeilToInt((float)cellsPerAxis / WorkgroupSize));
+        int groups = Math.Max(1, (cellsPerAxis + WorkgroupSize - 1) / WorkgroupSize);
         _rd.ComputeListDispatch(computeList, (uint)groups, (uint)groups, (uint)groups);
         _rd.ComputeListEnd();
 
@@ -288,20 +598,11 @@ public partial class GalaxyClusterChunkFactory : Node3D
             clusterCount = (uint)maxClusters;
         }
 
-        return _rd.BufferGetData(_clusterBuffer, 0, clusterCount * ClusterGpuStride);
-    }
+        byte[] data = _rd.BufferGetData(_clusterBuffer, 0, clusterCount * ClusterGpuStride);
+        int actualCount = data.Length / ClusterGpuStride;
+        var decoded = new RawClusterData[actualCount];
 
-    public List<GalaxyCluster> GenerateChunk(Vector3I chunkCoordinate, GenerationContext context)
-    {
-        List<GalaxyCluster> result = [];
-
-        byte[] data = GenerateChunkInGPU(chunkCoordinate, context);
-        if (data.Length == 0)
-            return result;
-
-        int clusterCount = data.Length / ClusterGpuStride;
-
-        for (int i = 0; i < clusterCount; i++)
+        for (int i = 0; i < actualCount; i++)
         {
             int offset = i * ClusterGpuStride;
 
@@ -327,20 +628,74 @@ public partial class GalaxyClusterChunkFactory : Node3D
                 BitConverter.ToInt32(data, offset + 56)
             );
 
-            result.Add(
-                new GalaxyCluster(
-                    clusterPosition,
-                    radius,
-                    orientation,
-                    elongation,
-                    chunkCoordinate,
-                    cellLocation,
-                    context
-                )
+            decoded[i] = new RawClusterData(
+                clusterPosition,
+                radius,
+                elongation,
+                orientation,
+                cellLocation
             );
         }
 
+        return decoded;
+    }
+
+    /// <summary>
+    /// Converts decoded worker output into Godot <see cref="GalaxyCluster"/> objects on the main thread.
+    /// </summary>
+    public static List<GalaxyCluster> MaterializeClusters(
+        Vector3I chunkCoordinate,
+        GenerationContext context,
+        RawClusterData[] rawClusters)
+    {
+        var result = new List<GalaxyCluster>(rawClusters.Length);
+        for (int i = 0; i < rawClusters.Length; i++)
+        {
+            RawClusterData d = rawClusters[i];
+            result.Add(new GalaxyCluster(
+                d.Position,
+                d.Radius,
+                d.Orientation,
+                d.Elongation,
+                chunkCoordinate,
+                d.CellLocation,
+                context
+            ));
+        }
         return result;
+    }
+
+    /// <summary>
+    /// Synchronous fallback that still executes the GPU work strictly on the dedicated worker thread.
+    /// </summary>
+    public List<GalaxyCluster> GenerateChunk(Vector3I chunkCoordinate, GenerationContext context)
+    {
+        int cellsPerAxis = context.GetClampedCellsPerAxis();
+        if (!EnsureInitialized(cellsPerAxis))
+            return [];
+
+        var waiter = new TaskCompletionSource<RawClusterData[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        byte[] paramBytes = CreateComputeParams(chunkCoordinate, context);
+        var request = new ChunkComputeRequest
+        {
+            ChunkCoord = chunkCoordinate,
+            GenerationVersion = _activeGenerationVersion,
+            CellsPerAxis = cellsPerAxis,
+            ParamBytes = paramBytes,
+            SyncWaiter = waiter
+        };
+
+        lock (_queueLock)
+        {
+            if (_stopping)
+                return [];
+
+            _pendingRequests[chunkCoordinate] = request;
+            Monitor.Pulse(_queueLock);
+        }
+
+        RawClusterData[] raw = waiter.Task.GetAwaiter().GetResult();
+        return MaterializeClusters(chunkCoordinate, context, raw);
     }
 
     public List<GalaxyCluster> GenerateChunk(Vector3I chunkCoordinate, long seed)
@@ -350,13 +705,10 @@ public partial class GalaxyClusterChunkFactory : Node3D
         return GenerateChunk(chunkCoordinate, context);
     }
 
-    public void Cleanup()
+    private void FreeResourcesOnOwnerThread()
     {
         if (_rd == null)
             return;
-
-        _rd.Submit();
-        _rd.Sync();
 
         Rid[] resources =
         [
@@ -381,6 +733,37 @@ public partial class GalaxyClusterChunkFactory : Node3D
         _pipeline = new Rid();
         _computeShader = new Rid();
         _allocatedCellsPerAxis = -1;
+        _isInitialized = false;
+
+        _rd.Free();
+        _rd = null;
+    }
+
+    public void Cleanup()
+    {
+        Thread? worker;
+        lock (_queueLock)
+        {
+            _stopping = true;
+            foreach (ChunkComputeRequest req in _pendingRequests.Values)
+            {
+                req.SyncWaiter?.TrySetResult([]);
+            }
+            _pendingRequests.Clear();
+            worker = _workerThread;
+            _workerThread = null;
+            Monitor.PulseAll(_queueLock);
+        }
+
+        if (worker != null && worker.IsAlive && Thread.CurrentThread != worker)
+        {
+            worker.Join(2000);
+        }
+
+        while (_completedQueue.TryDequeue(out _))
+        {
+        }
+
         _isInitialized = false;
     }
 }

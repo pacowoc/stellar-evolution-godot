@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://c3wcnxtwv5cmk"
+path="res://.godot/imported/compute_galaxy_volume_slab.glsl-e0f999c88c3226427a174f892fe71a37.res"
+
+[deps]
+
+source_file="res://src/shaders/compute_galaxy_volume_slab.glsl"
+dest_files=["res://.godot/imported/compute_galaxy_volume_slab.glsl-e0f999c88c3226427a174f892fe71a37.res"]
+
+[params]
+

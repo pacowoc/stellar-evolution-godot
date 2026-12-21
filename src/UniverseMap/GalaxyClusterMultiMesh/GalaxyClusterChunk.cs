@@ -51,6 +51,23 @@ public partial class GalaxyClusterChunk : MultiMeshInstance3D
     }
 
     public GalaxyClusterChunk(
+        Vector3I location,
+        GenerationContext context,
+        List<GalaxyCluster> precomputedClusters,
+        float distanceFadeMax = 6.0f,
+        float distanceFadeStrength = 1.0f)
+    {
+        Location = location;
+        Context = context ?? GenerationContext.Default;
+        ChunkSize = Context.GetSafeChunkSize();
+        RegionSize = Context.GetSafeRegionSize();
+        DistanceFadeMax = distanceFadeMax;
+        DistanceFadeStrength = distanceFadeStrength;
+        Position = (Vector3)location * ChunkSize;
+        Clusters = precomputedClusters ?? [];
+    }
+
+    public GalaxyClusterChunk(
         GalaxyClusterChunkFactory factory,
         Vector3I location,
         GenerationContext context,

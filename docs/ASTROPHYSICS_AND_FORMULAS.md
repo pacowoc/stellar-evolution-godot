@@ -1,6 +1,6 @@
 # Astrophysics Models, Papers & Formula Sources
 
-> **Living Document**: Every physical constant, scaling relation, analytic profile, and radiative-transfer formula implemented in the codebase is indexed here alongside its source file and peer-reviewed reference. Append new formulas using the template in **Section 9** as new scales and physics modules are added.
+> **Living Document**: Every physical constant, scaling relation, analytic profile, and radiative-transfer formula implemented in the codebase is indexed here alongside its source file and peer-reviewed reference. Append new formulas using the template in **Section 10** as new scales and physics modules are added.
 
 ---
 
@@ -220,7 +220,89 @@ Modulated by trailing spiral shock compression and 4-octave `RidgedFbm3` fractur
 
 ---
 
-## 7. Deterministic Hashing & Nomenclature
+## 7. Stellar Evolution, IMF, Chemical Enrichment & ISM Celestial Objects
+
+**Source files**: [`src/GalaxyView/StellarEvolutionModel.cs`](../src/GalaxyView/StellarEvolutionModel.cs), [`src/GalaxyView/GalacticIsmModel.cs`](../src/GalaxyView/GalacticIsmModel.cs), [`src/GalaxyView/GalaxyStarChunkManager.cs`](../src/GalaxyView/GalaxyStarChunkManager.cs)
+
+### 7.1 Dust-Temperature & Metallicity-Modulated Initial Mass Function (IMF)
+
+Baseline **Kroupa (2001)** broken power-law IMF ($\alpha_0 = 0.3$ for $0.02\text{–}0.08\,M_\odot$, $\alpha_1 = 1.3$ for $0.08\text{–}m_c$, $\alpha_2 = 2.3$ for $m_c\text{–}100\,M_\odot$), sampled analytically via exact piecewise inverse CDF. The characteristic turnover mass $m_c$ shifts with local birth dust temperature $T_{\text{dust}}$ and metallicity $Z$ (**Larson 2005**; **Bate 2009**; **Jermyn, Steinhardt & Tout 2018**):
+
+$$m_c(T_{\text{dust}}, Z) = 0.50\,M_\odot \cdot \operatorname{clamp}\!\left(\left(\frac{T_{\text{dust}}}{18.0\ \text{K}}\right)^{1.7}\left(\frac{\max(Z, 10^{-4})}{0.02}\right)^{-0.12},\ 0.25,\ 4.5\right)$$
+
+### 7.2 Zero-Age Main Sequence (ZAMS) Luminosity & Radius
+
+**Tout, Pols, Eggleton & Han (1996)** (*MNRAS* 281, 257, Eqs. 1–2, Tables 1–2), exact solar-metallicity ($Z_\odot = 0.02$) rational polynomials paired with smooth Pols/Tout metallicity scaling across $Z \in [10^{-4}, 0.03]$:
+
+$$L_{\text{ZAMS}}(M) = \frac{0.39704170\,M^{5.5} + 8.52762600\,M^{11}}{0.00025546 + M^{3} + 5.43288900\,M^{5} + 5.56357900\,M^{7} + 0.78866060\,M^{8} + 0.00586685\,M^{9.5}}$$
+
+$$R_{\text{ZAMS}}(M) = \frac{1.71535900\,M^{2.5} + 6.59778800\,M^{6.5} + 10.08855000\,M^{11} + 1.01249500\,M^{19} + 0.07490166\,M^{19.5}}{0.01077422 + 3.08223400\,M^{2} + 17.84778000\,M^{8.5} + M^{18.5} + 0.00022582\,M^{19.5}}$$
+
+Low-metallicity stars experience reduced opacity and are hotter/brighter and slightly more compact at fixed mass ($\zeta = \log_{10}(Z / 0.02)$).
+
+### 7.3 Evolutionary Lifetimes, Branches & Compact Remnants
+
+**Hurley, Pols & Tout (2000)** (*MNRAS* 315, 543 — SSE) phase structure and lifetimes:
+
+- **Pre-MS Protostar**: Kelvin–Helmholtz contraction timescale $t_{\text{KH}} \approx 0.031\,M^2 / (R_{\text{ZAMS}} L_{\text{ZAMS}})\ \text{Gyr}$ (**Hayashi 1961**; **Stahler & Palla 2004**).
+- **Brown Dwarf ($M < 0.08\,M_\odot$)**: Cooling track $L \propto (M / 0.05)^{2.64}\,t^{-1.30}$, $R \approx 0.095\,R_\odot$ (**Burrows et al. 2001**).
+- **Main-Sequence Lifetime ($t_{\text{MS}}$)**: Derived directly from the Tout et al. (1996) nuclear fuel-burning timescale $t_{\text{MS}} = 10.0\,(M / L_{\text{ZAMS}}(M, Z))\,L_{\text{ZAMS}}(1, 0.02)\,f_{\text{core}}(M)\ \text{Gyr}$ with convective core growth $f_{\text{core}}(M) = 1 + 1.85\,(1 - e^{-(\max(M-1.1,0)/10)^{0.72}})$, anchored to $10.0\text{ Gyr}$ at $(1\,M_\odot, 0.02)$, matching **Hurley, Pols & Tout (2000)** SSE across $0.1\text{–}100\,M_\odot$ (Eddington floor $2.8\text{ Myr}$; naturally shorter at low $Z$).
+- **Evolved Phases**: `Subgiant` (Hertzsprung Gap), `RedGiant` (RGB with **Reimers 1975** wind mass loss), `CoreHeliumBurning` (HB / Red Clump), `AsymptoticGiant` (AGB / TP-AGB), and `Supergiant` ($M_0 \ge 8\,M_\odot$, BSG → YSG → RSG).
+- **White Dwarf ($M_0 < 8\,M_\odot$)**:
+  - **Cummings et al. (2018)** (*ApJ* 866, 21) piecewise-linear IFMR:
+    $$M_{\text{WD}} = \begin{cases} 0.080\,M_0 + 0.489 & M_0 \le 2.85 \\ 0.187\,M_0 + 0.184 & 2.85 < M_0 \le 3.60 \\ 0.107\,M_0 + 0.471 & M_0 > 3.60 \end{cases}$$
+  - **Mestel (1952) / Hurley, Pols & Tout (2000) Eq. (90)** cooling:
+    $$L_{\text{WD}} = 635\,M_{\text{WD}}\,Z^{0.4}\,\bigl[A\,(t_{\text{cool,Myr}} + 0.1)\bigr]^{-1.4} \qquad (A = 15\ \text{C/O},\ 17\ \text{O/Ne})$$
+  - **Nauenberg (1972) / Tout et al. (1997) / Hurley et al. (2000) Eq. (91)** degenerate radius ($M_{\text{Ch}} = 1.44\,M_\odot$):
+    $$R_{\text{WD}} = \max\!\left(1.4\times 10^{-5},\ 0.0115\sqrt{\left(\frac{M_{\text{Ch}}}{M_{\text{WD}}}\right)^{2/3} - \left(\frac{M_{\text{WD}}}{M_{\text{Ch}}}\right)^{2/3}}\right) R_\odot$$
+- **Neutron Star ($8 \le M_0 / M_\odot < 20$)**: **Fryer et al. (2012)** delayed core-collapse mass $M_{\text{NS}} \in [1.25, 2.05]\,M_\odot$, $R_{\text{NS}} = 11\text{ km}$, **Yakovlev & Pethick (2004)** thermal cooling.
+- **Black Hole ($M_0 \ge 20\,M_\odot$)**: **Fryer et al. (2012)** metallicity-dependent fallback/direct-collapse mass (retaining more mass at low $Z$), Schwarzschild radius $R_s = 2GM/c^2$.
+- **Observables**: Stefan–Boltzmann $T_{\text{eff}} = 5778\,(L / R^2)^{1/4}\ \text{K}$, $\log g = \log_{10}(M / R^2) + 4.4377$, **Pecaut & Mamajek (2013)**-calibrated bolometric correction $BC_V$ → $M_V$, and Morgan–Keenan spectral classification.
+- **Rotation & Angular Momentum**:
+  - Every non-BH object has an isotropic 3D spin axis, moment-of-inertia factor $k^2$, period $P$, equatorial speed $v_{\text{rot}} \le 0.85\sqrt{GM/R}$, angular momentum $J = k^2 M R^2 \Omega$ (CGS $\text{g cm}^2\text{ s}^{-1}$), and dimensionless spin $a_* = cJ / (GM^2)$.
+  - Regimes: pre-MS disk locking (**Bouvier et al. 2014**), brown dwarfs (**Zapatero Osorio et al. 2006**), MS magnetic braking below the **Kraft (1967)** break (**Skumanich 1972**; **Barnes 2007**; calibrated to $P_\odot \approx 25.4\text{ d}$), fast radiative MS stars (**Royer et al. 2007**), giants (**Mosser et al. 2012**), white dwarfs (**Hermes et al. 2017**; $k^2 = 0.19$), neutron stars/pulsars with magnetic dipole spindown $P(t) = \sqrt{P_0^2 + 2\alpha B^2 t}$ (**Lattimer & Schutz 2005** $k^2 = 0.38$; **Faucher-Giguère & Kaspi 2006**), and stellar BHs with exact Kerr $J = a_* G M^2 / c$ (**Fuller & Ma 2019**).
+
+### 7.4 Real Physical Nebulae & Local ISM Density Weighting
+
+| Nebula Type | Model / Scaling Relation | Reference(s) |
+| --- | --- | --- |
+| Emission Nebulae (H II) | Ionized Strömgren clouds aligned to spiral arms/knots ($2\text{–}20\text{ Myr}$, high $U$, elevated $T_{\text{dust}}$) | **Strömgren (1939)**; **Kennicutt & Evans (2012)** |
+| Dark Molecular Nebulae | Cold dusty molecular clouds: $M \propto R^2$ ($\Sigma \approx 100\,M_\odot\text{ pc}^{-2}$), $dN/dM \propto M^{-1.6}$, dust-shielded $T_{\text{dust}} \in [9, 18]\ \text{K}$ | **Larson (1981)**; **Sanders et al. (1985)** |
+| Reflection Nebulae | Dust-scattered blue clouds illuminated by nearby B-type stars | **Draine (2003)** |
+| Planetary Nebulae | Ionized teal-emerald shells around young white dwarfs | **Frew (2008)**; **Badenes et al. (2015)** |
+| Supernova Remnants | Expanding Sedov–Taylor shock shells ($10\text{–}90\text{ kyr}$), local $[\text{Fe/H}]$ & $[\alpha/\text{Fe}]$ enrichment + heating | **Taylor (1950)**; **Sedov (1959)**; **Cioffi et al. (1988)** |
+
+### 7.5 Two-Process Chemical Enrichment & Dust Equilibrium Temperature
+
+- **Chemical Enrichment** (**Matteucci & François 1989**; **Chiappini et al. 1997**; **Nomoto et al. 2013**; **Bensby et al. 2014**; **Weinberg, Andrews & Freudenburg 2017**; **Krumholz & Ting 2018**):
+  - Combines radial metallicity gradient ($\sim -0.048\text{ dex kpc}^{-1}$ in disks), vertical thin/thick disk offset ($-0.18\text{ dex}$), monotonic cosmic-time ISM enrichment ($\propto 0.45\log_{10} t_{\text{cosmic}}$), delayed Type Ia Fe knee ($\tau_{\text{Ia}} = 1.0\text{ Gyr}$) setting $[\alpha/\text{Fe}]$, and Gaussian turbulent self-enrichment around nearby SNRs and emission nebulae.
+- **ISRF & Dust Equilibrium Temperature** (**Mathis, Mezger & Panagia 1983**; **Draine 2003**; **Draine & Li 2007**; **Fixsen 2009**):
+  $$T_{\text{dust}} = \max\!\left(2.725(1 + z_{\text{birth}}),\ 18.0\,f_{\text{shield}}\,U^{1/(4+\beta)}\left(\frac{Z}{Z_\odot}\right)^{-0.08}\right)\ \text{K} \qquad (\beta = 2 \Rightarrow U^{1/6})$$
+  with dark molecular nebula dust shielding ($f_{\text{shield}} = 0.68$) and CMB floor at birth redshift $z_{\text{birth}}$.
+- **1:1 Mass-Conserving Star Placement & Star Formation History (SFH)** (**Prugniel & Simien 1997**; **Freeman 1970**; **Madau & Dickinson 2014**):
+  - Physical stellar mass density is normalized exactly to the galaxy's stellar mass via $\rho_\star(x, y, z) = M_\star \, w(x, y, z) / I_\rho$, where $w = \rho_{\text{struct}} + \rho_{\text{neb}}$ matches the deprojected 3D Sérsic bulge/elliptical, Freeman/$\operatorname{sech}^2$ disk with spiral-arm contrast, Ferrers bar, triaxial irregular main+lobe envelopes (aligned to `BoundsCenterKpc`), and nebula Gaussian boosts. $I_\rho$ is computed once via 2-level deterministic 3D midpoint quadrature (`40 × 28 × 40` outer cells with `3 × 3 × 3` central refinement) plus exact analytic truncated 3D Gaussian integrals ($r \le 3\sigma$) for nebulae, ensuring $\iiint_\Omega \rho_\star\,dV = M_\star$.
+  - Each streamed chunk integrates its local mass target $M_{\text{chunk}}$ over 8 octant midpoints and accumulates surviving stars & remnants (`CurrentMassSolar`, including brown dwarfs) from the pure **Kroupa (2001)** IMF using unbiased boundary acceptance so $E[\sum M_{\text{curr}}] = M_{\text{chunk}}$ across the entire galaxy.
+  - Stars stream inside a very low fixed parsec-scale local bubble per galaxy anchored to peak core density ($M_{\text{core,chunk}} = 110\,M_\odot$, $L \in [0.5, 64]\ \text{pc}$, `RenderDistance = 2` chunks) with spherical view-space distance fade in `galaxy_star.gdshader`, preserving genuine core-to-outer visual star density contrast.
+  - Non-nebular birth ages follow morphology-dependent SFHs: continuous mildly declining thin-disk SFH ($t \propto u^{0.85}$), recent bursts in spiral arms and star-forming irregulars ($\le 250\text{–}280\text{ Myr}$), and early-burst Gaussians in thick disks, bulges, and ellipticals.
+
+### 7.6 Central Supermassive Black Hole (SMBH)
+
+**Source files**: [`src/GalaxyView/SupermassiveBlackHole.cs`](../src/GalaxyView/SupermassiveBlackHole.cs), [`src/shaders/galaxy_smbh.gdshader`](../src/shaders/galaxy_smbh.gdshader)
+
+- **Mass Scaling**:
+  - Classical bulge / elliptical ($B/T \ge 0.08$, non-irregular) — **Kormendy & Ho (2013)** Eq. (10):
+    $$M_{\text{BH}} = 0.49 \times 10^9\,M_\odot \left(\frac{M_{\text{bulge}}}{10^{11}\,M_\odot}\right)^{1.16} f_{\text{pseudo}} \cdot 10^{\mathcal{N}(0, 0.28)}$$
+  - Bulgeless / irregular — **Reines & Volonteri (2015)** Eq. (4):
+    $$\log_{10}(M_{\text{BH}}/M_\odot) = 7.45 + 1.05 \log_{10}\!\left(\frac{M_\star}{10^{11}\,M_\odot}\right) + \mathcal{N}(0, 0.35)$$
+  - Clamped to $[10^3,\ 6.6 \times 10^{10}]\,M_\odot$ (**King 2016** viscous accretion upper limit).
+- **Kerr Geometry & Shadow** (**Thorne 1974**; **Bardeen, Press & Teukolsky 1972**; **Novikov & Thorne 1973**; **EHT Collaboration 2019**):
+  - Dimensionless spin $a_* \le 0.998$, exact Kerr angular momentum $J = a_* G M_{\text{BH}}^2 / c$, Schwarzschild radius $R_s = 2.95325\,(M_{\text{BH}}/M_\odot)\ \text{km}$, outer event horizon $r_+ = r_g(1 + \sqrt{1 - a_*^2})$, shadow radius $R_{\text{sh}} = \sqrt{27}\,r_g$, exact prograde $R_{\text{ISCO}}(a_*)$ (Eq. 2.21), and radiative efficiency $\eta(a_*) = 1 - \sqrt{1 - 2/(3\,R_{\text{ISCO}}/r_g)}$.
+- **Accretion & Sphere of Influence** (**Shakura & Sunyaev 1973**; **Narayan & Yi 1995**; **Ho 2008**; **Blandford & Znajek 1977**; **Peebles 1972**):
+  - $L_{\text{Edd}} = 1.257 \times 10^{38}\,(M_{\text{BH}}/M_\odot)\ \text{erg s}^{-1}$, SFR-modulated Eddington ratio $\lambda_{\text{Edd}}$ across Quiescent ADAF, LINER, Seyfert, and Luminous Quasar regimes, peak inner disk temperature $T_{\text{peak}} = 0.488\,[3 G M_{\text{BH}} \dot{M}/(8\pi \sigma_{\text{SB}} R_{\text{ISCO}}^3)]^{1/4}$, optional spin-powered Blandford–Znajek relativistic jets ($a_* > 0.72$), and sphere of influence $R_{\text{infl}} = G M_{\text{BH}} / \sigma_\star^2$ using the Kormendy & Ho (2013) $M_{\text{BH}}\text{–}\sigma$ relation.
+
+---
+
+## 8. Deterministic Hashing & Nomenclature
 
 **Source files**: [`src/UI/Utils/DeterministicHash.cs`](../src/UI/Utils/DeterministicHash.cs), [`src/UI/Utils/CelestialNameGenerator.cs`](../src/UI/Utils/CelestialNameGenerator.cs)
 
@@ -230,63 +312,123 @@ Modulated by trailing spiral shock compression and 4-octave `RidgedFbm3` fractur
 
 ---
 
-## 8. Master Bibliography
+## 9. Master Bibliography
 
 | Reference | Domain | Code Location(s) |
 | --- | --- | --- |
+| **Badenes et al. (2015)**, *ApJ* 807, 179 | Planetary nebula rates & lifespans | `GalacticIsmModel.cs` |
 | **Ballesteros (2012)**, *Europhysics Letters* 97, 34008 | $B-V \to T_{\text{eff}}$ relation | `Galaxy.cs` |
+| **Bardeen, Press & Teukolsky (1972)**, *ApJ* 178, 347 | Kerr metric $R_{\text{ISCO}}(a_*)$ (Eq. 2.21) | `SupermassiveBlackHole.cs` |
+| **Barnes (2007)**, *ApJ* 669, 1167 | Gyrochronology / Skumanich rotation-age braking | `StellarEvolutionModel.cs` |
+| **Bate (2009)**, *MNRAS* 392, 1363 | Radiation feedback & metallicity impact on IMF | `StellarEvolutionModel.cs` |
+| **Bensby et al. (2014)**, *A&A* 562, A71 | Thin/thick disk $[\alpha/\text{Fe}]$–$[\text{Fe/H}]$ separation | `GalacticIsmModel.cs` |
+| **Blandford & Znajek (1977)**, *MNRAS* 179, 433 | Spin-powered relativistic AGN jets | `SupermassiveBlackHole.cs`, `galaxy_smbh.gdshader` |
+| **Bouvier et al. (2014)**, *Protostars and Planets VI* | Pre-MS disk-locked protostar rotation | `StellarEvolutionModel.cs` |
+| **Burrows et al. (2001)**, *Rev. Mod. Phys.* 73, 719 | Brown dwarf cooling tracks | `StellarEvolutionModel.cs` |
 | **Cardelli, Clayton & Mathis (1989)**, *ApJ* 345, 245 | Wavelength-dependent dust extinction ($R_V=3.1$) | `GalaxyVolumeGenerator.cs` |
+| **Chiappini et al. (1997)**, *ApJ* 477, 765 | Two-infall galactic chemical evolution | `GalacticIsmModel.cs` |
+| **Cioffi et al. (1988)**, *ApJ* 334, 252 | Radiative supernova remnant expansion | `GalacticIsmModel.cs` |
+| **Cummings et al. (2018)**, *ApJ* 866, 21 | Piecewise-linear white dwarf IFMR | `StellarEvolutionModel.cs` |
 | **de Jong (1996)**, *A&A* 313, 377 | Radial color gradients in spiral disks | `GalaxyVolumeGenerator.cs` |
+| **Draine (2003)**, *ARA&A* 41, 241 | Interstellar dust grains & reflection nebulae | `GalacticIsmModel.cs` |
+| **Draine & Li (2007)**, *ApJ* 657, 810 | Dust temperature scaling with ISRF $U$ | `GalacticIsmModel.cs` |
 | **Dressler (1980)**, *ApJ* 236, 351 | Morphology–density relation | `Galaxy.cs` |
 | **Elmegreen et al. (2007)**, *ApJ* 658, 763 | Clumpy irregular galaxies & giant H II knots | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
 | **Erwin (2018)**, *MNRAS* 474, 5372 | Mass-dependent galactic bar fraction | `Galaxy.cs` |
+| **Event Horizon Telescope Collaboration (2019)**, *ApJL* 875, L1 | Black-hole shadow radius $\sqrt{27}\,r_g$ | `SupermassiveBlackHole.cs`, `galaxy_smbh.gdshader` |
 | **Evrard et al. (2008)**, *ApJ* 672, 122 | Virial $\sigma_v$–$M_{200}$ scaling relation | `GalaxyCluster.cs` |
+| **Faucher-Giguère & Kaspi (2006)**, *ApJ* 643, 332 | Pulsar birth periods, $B$-fields & dipole spindown | `StellarEvolutionModel.cs` |
 | **Ferrers (1877)**, *Quart. J. Pure Appl. Math.* 14, 1 | Triaxial $n=2$ bar density profile | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
+| **Fixsen (2009)**, *ApJ* 707, 916 | CMB temperature $T_0 = 2.725\text{ K}$ | `GalacticIsmModel.cs` |
 | **Freeman (1970)**, *ApJ* 160, 811 | Exponential galactic disks ($R_e = 1.67835\,h_R$) | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
+| **Frew (2008)**, PhD Thesis, Macquarie Univ. | Planetary nebula radii & population | `GalacticIsmModel.cs` |
+| **Fryer et al. (2012)**, *ApJ* 749, 91 | Core-collapse NS/BH remnant masses | `StellarEvolutionModel.cs` |
+| **Fuller & Ma (2019)**, *ApJL* 881, L1 | Low natal spins of stellar-mass black holes | `StellarEvolutionModel.cs` |
 | **Gallazzi et al. (2005)**, *MNRAS* 362, 41 | Stellar mass–metallicity relation | `Galaxy.cs` |
 | **Gilmore & Reid (1983)**, *MNRAS* 202, 1025 | Thin/thick disk decomposition | `GalaxyVolumeGenerator.cs` |
 | **González Delgado et al. (2015)**, *A&A* 581, A103 | Inside-out disk age & metallicity gradients | `GalaxyVolumeGenerator.cs` |
+| **Hayashi (1961)**, *PASJ* 13, 450 | Pre-MS Hayashi contraction track | `StellarEvolutionModel.cs` |
+| **Hermes et al. (2017)**, *ApJS* 232, 23 | White dwarf rotation period distribution | `StellarEvolutionModel.cs` |
+| **Ho (2008)**, *ARA&A* 46, 475 | Low-luminosity AGN (LINER) accretion regimes | `SupermassiveBlackHole.cs` |
 | **Hunter & Elmegreen (2004)**, *AJ* 128, 2170 | Irregular galaxy star-forming structure | `GalaxyVolumeGenerator.cs` |
+| **Hurley, Pols & Tout (2000)**, *MNRAS* 315, 543 | SSE lifetimes, evolution phases, WD cooling & radius | `StellarEvolutionModel.cs` |
 | **IAU 2012 Res. B2 / IAU 2015 Res. B3** | Exact AU, nominal $R_\oplus, R_\odot, M_\odot, L_\odot$, pc | `AstronomicalUnits.cs` |
+| **Jermyn, Steinhardt & Tout (2018)**, *MNRAS* 480, 4265 | Temperature-dependent IMF scaling | `StellarEvolutionModel.cs` |
+| **Kennicutt & Evans (2012)**, *ARA&A* 50, 531 | Ionized H II emission nebulae | `GalacticIsmModel.cs` |
+| **King (2016)**, *MNRAS* 456, L109 | Viscous accretion upper mass limit ($6.6\times 10^{10}\,M_\odot$) | `SupermassiveBlackHole.cs` |
+| **Kormendy & Ho (2013)**, *ARA&A* 51, 511 | $M_{\text{BH}}\text{–}M_{\text{bulge}}$ & $M_{\text{BH}}\text{–}\sigma$ scaling relations | `SupermassiveBlackHole.cs` |
+| **Kraft (1967)**, *ApJ* 150, 551 | Main-sequence rotational velocity break ($1.3\,M_\odot$) | `StellarEvolutionModel.cs` |
 | **Kregel, van der Kruit & de Grijs (2002)**, *MNRAS* 334, 646 | Disk flattening $h_R / z_0$ | `Galaxy.cs` |
+| **Kroupa (2001)**, *MNRAS* 322, 231 | Broken power-law stellar IMF | `StellarEvolutionModel.cs` |
+| **Krumholz & Ting (2018)**, *MNRAS* 475, 2236 | Turbulent mixing of SN chemical enrichment | `GalacticIsmModel.cs` |
 | **La Barbera et al. (2012)**, *MNRAS* 426, 2300 | Early-type radial metallicity gradients | `GalaxyVolumeGenerator.cs` |
+| **Larson (1981)**, *MNRAS* 194, 809 | Dark molecular nebula mass–radius relation ($M \propto R^2$) | `GalacticIsmModel.cs` |
+| **Larson (2005)**, *MNRAS* 359, 211 | Dust temperature / Jeans mass & IMF peak | `StellarEvolutionModel.cs` |
+| **Lattimer & Schutz (2005)**, *ApJ* 629, 979 | Neutron star moment of inertia ($k^2 \approx 0.38$) | `StellarEvolutionModel.cs` |
 | **Lima Neto, Gerbal & Márquez (1999)**, *MNRAS* 309, 481 | Deprojected 3D Sérsic exponent $p_n$ | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
 | **Lin & Shu (1964)**, *ApJ* 140, 646 | Logarithmic spiral density-wave geometry | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
+| **Madau & Dickinson (2014)**, *ARA&A* 52, 415 | Cosmic & galactic star formation history (SFH) | `GalaxyStarChunkManager.cs` |
 | **Martínez-García et al. (2009)**, *ApJ* 694, 512 | Azimuthal spiral-arm color/age sequence | `GalaxyVolumeGenerator.cs` |
+| **Mathis, Mezger & Panagia (1983)**, *A&A* 128, 212 | Local interstellar radiation field (ISRF) | `GalacticIsmModel.cs` |
+| **Matteucci & François (1989)**, *MNRAS* 239, 885 | Delayed SN Ia iron enrichment | `GalacticIsmModel.cs` |
+| **Mestel (1952)**, *MNRAS* 112, 583 | White dwarf degenerate cooling law | `StellarEvolutionModel.cs` |
+| **Mosser et al. (2012)**, *A&A* 548, A10 | Red giant envelope & core rotation | `StellarEvolutionModel.cs` |
+| **Narayan & Yi (1995)**, *ApJ* 452, 710 | Quiescent ADAF accretion flow | `SupermassiveBlackHole.cs` |
+| **Nauenberg (1972)**, *ApJ* 175, 417 | Analytic white dwarf mass–radius relation | `StellarEvolutionModel.cs` |
 | **Navarro, Frenk & White (1996, 1997)**, *ApJ* 462, 563 / 490, 493 | NFW dark-matter halo profile | `Galaxy.cs` |
+| **Nomoto et al. (2013)**, *ARA&A* 51, 457 | Core-collapse SN $\alpha$-element yields | `GalacticIsmModel.cs` |
+| **Novikov & Thorne (1973)**, *Black Holes* | Relativistic thin-disk radiative efficiency $\eta(a_*)$ | `SupermassiveBlackHole.cs` |
 | **Padilla & Strauss (2008)**, *MNRAS* 388, 1321 | Intrinsic triaxial axis ratios $(q, s)$ | `Galaxy.cs` |
+| **Pecaut & Mamajek (2013)**, *ApJS* 208, 9 | Bolometric corrections & spectral sequence | `StellarEvolutionModel.cs` |
+| **Peebles (1972)**, *ApJ* 178, 371 | SMBH gravitational sphere of influence $R_{\text{infl}}$ | `SupermassiveBlackHole.cs` |
 | **Pratt et al. (2009)**, *A&A* 498, 361 | Cluster ICM $T_X$ and $L_X$ scaling relations | `GalaxyCluster.cs` |
 | **Prugniel & Simien (1997)**, *A&A* 321, 111 | Sérsic $b_n$ & 3D deprojection approximation | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
+| **Reimers (1975)**, *MSRSL* 8, 369 | Red giant wind mass loss | `StellarEvolutionModel.cs` |
+| **Reines & Volonteri (2015)**, *ApJ* 813, 82 | $M_{\text{BH}}\text{–}M_\star$ for bulgeless/irregular galaxies | `SupermassiveBlackHole.cs` |
 | **Roberts (1969)**, *ApJ* 158, 123 | Spiral shock-triggered star formation | `GalaxyVolumeGenerator.cs` |
 | **Roychowdhury et al. (2010, 2013)**, *MNRAS* 404, L60 / 436, L104 | Intrinsic thickness/triaxiality of dwarf irregulars | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
+| **Royer et al. (2007)**, *A&A* 463, 671 | Rotation velocities of A/B radiative MS stars | `StellarEvolutionModel.cs` |
 | **Sánchez-Janssen, Méndez-Abreu & Aguerri (2010)**, *MNRAS* 406, L65 | Low-mass galaxy thickening | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
+| **Sanders et al. (1985)**, *ApJ* 289, 373 | Dark molecular nebula mass spectrum ($dN/dM \propto M^{-1.6}$) | `GalacticIsmModel.cs` |
 | **Schechter (1976)**, *ApJ* 203, 297 | Galaxy luminosity / stellar mass function | `Galaxy.cs` |
+| **Sedov (1959)** / **Taylor (1950)**, *Proc. R. Soc. A* 201, 159 | Supernova blast-wave shell dynamics | `GalacticIsmModel.cs` |
 | **Seigar et al. (2008)**, *ApJ* 678, L93 | Spiral pitch angle vs. bulge-to-total ratio | `Galaxy.cs` |
 | **Sérsic (1963)**, *BAAA* 6, 41 | Generalized $r^{1/n}$ intensity profile | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
+| **Shakura & Sunyaev (1973)**, *A&A* 24, 337 | Thin accretion disk temperature profile | `SupermassiveBlackHole.cs` |
+| **Skumanich (1972)**, *ApJ* 171, 565 | $P \propto t^{1/2}$ magnetic braking law | `StellarEvolutionModel.cs` |
+| **Stahler & Palla (2004)**, *The Formation of Stars* | Pre-MS contraction timescale | `StellarEvolutionModel.cs` |
 | **Steele, Lea & Flood (2014)**, *OOPSLA '14* | SplitMix64 deterministic mixing | `DeterministicHash.cs` |
+| **Strömgren (1939)**, *ApJ* 89, 526 | Emission nebula (H II) ionization sphere | `GalacticIsmModel.cs` |
+| **Thorne (1974)**, *ApJ* 191, 507 | Kerr spin equilibrium upper limit ($a_* = 0.998$) | `SupermassiveBlackHole.cs` |
+| **Tout, Pols, Eggleton & Han (1996)**, *MNRAS* 281, 257 | ZAMS $L(M, Z)$ and $R(M, Z)$ rational fits | `StellarEvolutionModel.cs` |
+| **Tout et al. (1997)**, *MNRAS* 291, 732 | Degenerate white dwarf radius adaptation | `StellarEvolutionModel.cs` |
 | **van der Kruit & Searle (1981)**, *A&A* 95, 105 | Vertical $\operatorname{sech}^2(z/z_0)$ disk profile | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
 | **van der Wel et al. (2014)**, *ApJ* 788, 28 | Galaxy stellar mass–size relation | `Galaxy.cs` |
+| **Weinberg, Andrews & Freudenburg (2017)**, *ApJ* 837, 183 | Analytic two-process chemical enrichment | `GalacticIsmModel.cs` |
 | **Worley (1996)**, *SIGGRAPH '96* | Cellular distance basis ($F_1\text{–}F_4$) for filaments | `compute_clusters.glsl`, `compute_filament.glsl` |
 | **Wu et al. (2005)**, *ApJ* 622, 244 | Optical/NIR color gradients in ellipticals | `GalaxyVolumeGenerator.cs` |
 | **Xilouris et al. (1999)**, *A&A* 344, 868 | Dust disk scale length & height ratios | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
+| **Yakovlev & Pethick (2004)**, *ARA&A* 42, 169 | Neutron star cooling | `StellarEvolutionModel.cs` |
 | **Yoachim & Dalcanton (2006)**, *AJ* 131, 226 | Thin vs. thick disk vertical structure | `GalaxyVolumeGenerator.cs` |
+| **Zapatero Osorio et al. (2006)**, *ApJ* 647, 1405 | Rapid rotation of brown dwarfs | `StellarEvolutionModel.cs` |
 
 ---
 
-## 9. Future Additions — Planned Astrophysical Models & Template
+## 10. Future Additions — Planned Astrophysical Models & Template
 
 Use this registry to track scientific models planned for upcoming scales:
 
 | Model / Physics Domain | Target Scale | Candidate Reference(s) | Status |
 | --- | --- | --- | --- |
-| Initial Mass Function (IMF) | Scale 3 / 4 | Kroupa (2001); Chabrier (2003) | `[PLANNED]` |
-| Single-Star Evolution Tracks & Lifetimes | Scale 5 | Hurley, Pols & Tout (2000) SSE; Choi et al. (2016) MIST | `[PLANNED]` |
-| Mass–Luminosity–Radius & Spectral Class | Scale 4 / 5 | Eker et al. (2018); Pecaut & Mamajek (2013) | `[PLANNED]` |
+| Initial Mass Function (IMF) | Scale 3 / 4 | Kroupa (2001); Larson (2005); Bate (2009); Jermyn et al. (2018) | Implemented |
+| Single-Star Evolution Tracks & Lifetimes | Scale 5 | Tout et al. (1996); Hurley, Pols & Tout (2000) SSE | Implemented |
+| Mass–Luminosity–Radius & Spectral Class | Scale 4 / 5 | Tout et al. (1996); Pecaut & Mamajek (2013) | Implemented |
 | Binary & Multiple Star Fractions | Scale 4 | Raghavan et al. (2010); Moe & Di Stefano (2017) | `[PLANNED]` |
-| Compact Remnants & Initial–Final Mass Relation | Scale 5 | Cummings et al. (2018); Fryer et al. (2012) | `[PLANNED]` |
-| Star Clusters & Giant Molecular Clouds | Scale 3 | Plummer (1911); King (1962); Larson (1981) | `[PLANNED]` |
+| Compact Remnants & Initial–Final Mass Relation | Scale 5 | Cummings et al. (2018); Fryer et al. (2012); Nauenberg (1972) | Implemented |
+| Real Physical Nebulae | Scale 2 / 3 | Larson (1981); Sanders et al. (1985); Strömgren (1939); Draine (2003); Frew (2008); Sedov (1959) | Implemented |
+| Resolved Star Clusters (Open & Globular) | Scale 3 | Plummer (1911); King (1962); Lada & Lada (2003) | `[PLANNED]` |
 | Exoplanet Architectures & Habitable Zone | Scale 4 | Kopparapu et al. (2013); Fulton et al. (2017) | `[PLANNED]` |
-| Supernova & AGB Chemical Enrichment Yields | Scale 2 / 3 / 5 | Nomoto et al. (2013); Karakas (2010) | `[PLANNED]` |
+| Supernova & AGB Chemical Enrichment Yields | Scale 2 / 3 / 5 | Nomoto et al. (2013); Weinberg et al. (2017); Krumholz & Ting (2018) | Implemented |
 
 ### New Formula & Paper Entry Template
 

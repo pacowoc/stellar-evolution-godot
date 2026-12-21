@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 using System.Threading.Tasks;
 using Godot;
 using StellarEvolution.UI.Utils;
@@ -25,10 +27,13 @@ namespace StellarEvolution.GalaxyView;
 public static class GalaxyVolumeGenerator
 {
     public const int Resolution = 128;
+    public static readonly int[] ProgressiveResolutions = [128, 256, 512];
     private const int CoarseRes = 32;
     private const int WorkgroupSize = 8;
+    private const int RefinementSlabDepth = 16;
     private const string EvalShaderPath = "res://src/shaders/compute_galaxy_volume_eval.glsl";
     private const string PackShaderPath = "res://src/shaders/compute_galaxy_volume_pack.glsl";
+    private const string SlabShaderPath = "res://src/shaders/compute_galaxy_volume_slab.glsl";
 
     public readonly record struct GeneratedGalaxyVolume(
         ImageTexture3D Texture,
@@ -37,6 +42,90 @@ public static class GalaxyVolumeGenerator
         double ElapsedMs,
         bool UsedGpu
     );
+
+    public readonly record struct GeneratedGalaxyVolumeData(
+        int Resolution,
+        byte[][] Slices,
+        Vector3 PhysicalSizeKpc,
+        Vector3 BoundsCenterKpc,
+        Basis Orientation,
+        double ElapsedMs,
+        bool UsedGpu,
+        bool HasMoreStages
+    );
+
+    private sealed class PreparedShaderSpirV
+    {
+        public required RDShaderSpirV EvalSpirV { get; init; }
+        public required RDShaderSpirV PackSpirV { get; init; }
+        public RDShaderSpirV? SlabSpirV { get; init; }
+    }
+
+    /// <summary>
+    /// Tracks a background progressive refinement worker baking 128³ → 256³ → 512³ on a
+    /// single low-priority thread-local <see cref="RenderingDevice"/> without interfering
+    /// with the frontend. Dispose on scene exit to cancel cleanly.
+    /// </summary>
+    public sealed class ProgressiveVolumeSession : IDisposable
+    {
+        private readonly ConcurrentQueue<GeneratedGalaxyVolumeData> _completedStages = new();
+        private readonly CancellationTokenSource _cts = new();
+        private Thread? _workerThread;
+        private volatile bool _isFinished;
+        private volatile Exception? _error;
+
+        public bool IsFinished => _isFinished;
+        public Exception? Error => _error;
+        internal CancellationToken Token => _cts.Token;
+
+        internal void Start(Thread worker)
+        {
+            _workerThread = worker;
+            worker.Start();
+        }
+
+        internal void PushStage(GeneratedGalaxyVolumeData stage)
+        {
+            _completedStages.Enqueue(stage);
+        }
+
+        internal void MarkFinished(Exception? error = null)
+        {
+            _error = error;
+            _isFinished = true;
+        }
+
+        public bool TryDequeueStage(out GeneratedGalaxyVolumeData stage)
+        {
+            return _completedStages.TryDequeue(out stage);
+        }
+
+        public void Cancel()
+        {
+            try
+            {
+                _cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        public void Dispose()
+        {
+            Cancel();
+            Thread? worker = _workerThread;
+            _workerThread = null;
+            if (worker != null && worker.IsAlive && Thread.CurrentThread != worker)
+            {
+                worker.Join(1500);
+            }
+            while (_completedStages.TryDequeue(out _))
+            {
+            }
+            _cts.Dispose();
+        }
+    }
 
     private readonly struct ClumpKnot
     {
@@ -237,9 +326,119 @@ public static class GalaxyVolumeGenerator
         }
     }
 
+    /// <summary>
+    /// Synchronously generates a 128³ <see cref="ImageTexture3D"/> galaxy volume.
+    /// Prefer <see cref="GenerateAsync"/> + <see cref="BuildTexture3D"/> to avoid main-thread GPU sync stalls.
+    /// </summary>
     public static GeneratedGalaxyVolume Generate(GalaxySceneSnapshot snapshot)
     {
+        double baseSat = snapshot.Context != null ? snapshot.Context.GalaxyColorSaturation : 1.45;
+        PreparedShaderSpirV? spirv = PrepareShaderSpirV();
+        GeneratedGalaxyVolumeData data = GenerateDataWorker(snapshot, baseSat, spirv, CancellationToken.None);
+        ImageTexture3D texture3D = BuildTexture3D(data);
+        return new GeneratedGalaxyVolume(
+            texture3D,
+            data.PhysicalSizeKpc,
+            data.Orientation,
+            data.ElapsedMs,
+            data.UsedGpu
+        );
+    }
+
+    /// <summary>
+    /// Loads shader SPIR-V on the calling (main) thread, then creates a thread-local
+    /// <see cref="RenderingDevice"/> on a background thread to run coarse bounding-box fitting,
+    /// two-pass GPU compute dispatch/sync/readback, and full RID/<c>Free()</c> cleanup without
+    /// stalling the main thread or violating Godot's <c>render_thread_id</c> requirement.
+    /// </summary>
+    public static Task<GeneratedGalaxyVolumeData> GenerateAsync(
+        GalaxySceneSnapshot snapshot,
+        CancellationToken cancellationToken = default)
+    {
+        double baseSat = snapshot.Context != null ? snapshot.Context.GalaxyColorSaturation : 1.45;
+        PreparedShaderSpirV? spirv = PrepareShaderSpirV();
+        return Task.Run(
+            () => GenerateDataWorker(snapshot, baseSat, spirv, cancellationToken),
+            CancellationToken.None
+        );
+    }
+
+    /// <summary>
+    /// Builds a Godot <see cref="ImageTexture3D"/> from baked slice bytes. Call strictly on the main thread.
+    /// </summary>
+    public static ImageTexture3D BuildTexture3D(GeneratedGalaxyVolumeData data)
+    {
+        int res = data.Slices.Length;
+        var images = new Godot.Collections.Array<Image>();
+        for (int z = 0; z < res; z++)
+        {
+            images.Add(Image.CreateFromData(res, res, useMipmaps: false, Image.Format.Rgba8, data.Slices[z]));
+        }
+
+        var texture3D = new ImageTexture3D();
+        texture3D.Create(Image.Format.Rgba8, res, res, res, useMipmaps: false, images);
+        return texture3D;
+    }
+
+    /// <summary>
+    /// Starts a low-priority background thread that creates its own local
+    /// <see cref="RenderingDevice"/> and progressively refines the galaxy volume
+    /// from 128³ → 256³ → 512³ using Z-slabbed direct packing so VRAM stays tiny
+    /// and the frontend remains smooth.
+    /// </summary>
+    public static ProgressiveVolumeSession StartProgressiveRefinement(GalaxySceneSnapshot snapshot)
+    {
+        double baseSat = snapshot.Context != null ? snapshot.Context.GalaxyColorSaturation : 1.45;
+        PreparedShaderSpirV? spirv = PrepareShaderSpirV();
+        var session = new ProgressiveVolumeSession();
+        CancellationToken ct = session.Token;
+
+        var worker = new Thread(() =>
+        {
+            try
+            {
+                var sw = Stopwatch.StartNew();
+                GenerateDataCore(snapshot, baseSat, spirv, sw, ct, progressiveSession: session);
+                session.MarkFinished();
+            }
+            catch (OperationCanceledException)
+            {
+                session.MarkFinished();
+            }
+            catch (Exception ex)
+            {
+                session.MarkFinished(ex);
+            }
+        })
+        {
+            IsBackground = true,
+            Priority = ThreadPriority.BelowNormal,
+            Name = "GalaxyVolumeRefineWorker"
+        };
+
+        session.Start(worker);
+        return session;
+    }
+
+    private static GeneratedGalaxyVolumeData GenerateDataWorker(
+        GalaxySceneSnapshot snapshot,
+        double baseSat,
+        PreparedShaderSpirV? spirv,
+        CancellationToken cancellationToken)
+    {
         var sw = Stopwatch.StartNew();
+        cancellationToken.ThrowIfCancellationRequested();
+        return GenerateDataCore(snapshot, baseSat, spirv, sw, cancellationToken, progressiveSession: null);
+    }
+
+    private static GeneratedGalaxyVolumeData GenerateDataCore(
+        GalaxySceneSnapshot snapshot,
+        double baseSat,
+        PreparedShaderSpirV? spirv,
+        Stopwatch sw,
+        CancellationToken cancellationToken,
+        ProgressiveVolumeSession? progressiveSession)
+    {
         GalaxyStructureParameters s = snapshot.Structure;
         const int res = Resolution;
         int slicePixels = res * res;
@@ -330,7 +529,6 @@ public static class GalaxyVolumeGenerator
         // Natural saturation lets ACES Filmic tonemapping roll bright cores to incandescent white
         double age = snapshot.AgeGyr;
         double feH = snapshot.MetallicityFeH;
-        double baseSat = snapshot.Context != null ? snapshot.Context.GalaxyColorSaturation : 1.45;
         (_, _, Color coreOldCol) = Galaxy.EstimateColorFromAge(
             Math.Clamp(age + 2.8, 4.5, 13.0),
             Math.Clamp(feH + 0.25, -1.5, 0.50),
@@ -581,53 +779,287 @@ public static class GalaxyVolumeGenerator
         }
 
         Vector3 physicalSize = boundsMax - boundsMin;
+        Vector3 boundsCenter = 0.5f * (boundsMin + boundsMax);
         float stepX = physicalSize.X / res;
         float stepY = physicalSize.Y / res;
         float stepZ = physicalSize.Z / res;
 
-        // Try GPU compute bake first (GLSL 450 via local RenderingDevice); fall back to CPU if unavailable
+        cancellationToken.ThrowIfCancellationRequested();
+
+        Basis orientation = isIrregular ? irrBasis : Basis.Identity;
+
+        // Progressive mode: own one thread-local RenderingDevice for 128³ → 256³ → 512³
+        if (progressiveSession != null)
+        {
+            return RunProgressiveRefinementOnWorker(
+                spirv,
+                in evalParams,
+                knots,
+                res,
+                totalVoxels,
+                slicePixels,
+                boundsMin,
+                physicalSize,
+                boundsCenter,
+                stepX,
+                stepY,
+                stepZ,
+                hasDisk,
+                isIrregular,
+                invZ0,
+                invDustZ0,
+                dustTau,
+                orientation,
+                sw,
+                cancellationToken,
+                progressiveSession
+            );
+        }
+
+        // Single-shot mode (128³)
         byte[][]? slices = TryGenerateSlicesOnGpu(
-            in evalParams, knots, res, boundsMin, stepX, stepY, stepZ
+            spirv, in evalParams, knots, res, boundsMin, stepX, stepY, stepZ, out _
         );
         bool usedGpu = slices != null;
 
         if (!usedGpu)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             slices = GenerateSlicesOnCpu(
                 evalParams, knots, res, totalVoxels, slicePixels,
                 boundsMin, stepX, stepY, stepZ, hasDisk, isIrregular, invZ0, invDustZ0, dustTau
             );
         }
 
-        // Build Godot ImageTexture3D strictly on the main thread
-        var images = new Godot.Collections.Array<Image>();
-        for (int z = 0; z < res; z++)
-        {
-            images.Add(Image.CreateFromData(res, res, useMipmaps: false, Image.Format.Rgba8, slices![z]));
-        }
-
-        var texture3D = new ImageTexture3D();
-        texture3D.Create(Image.Format.Rgba8, res, res, res, useMipmaps: false, images);
-
         sw.Stop();
-        return new GeneratedGalaxyVolume(
-            texture3D,
+        return new GeneratedGalaxyVolumeData(
+            res,
+            slices!,
             physicalSize,
-            isIrregular ? irrBasis : Basis.Identity,
+            boundsCenter,
+            orientation,
             sw.Elapsed.TotalMilliseconds,
-            usedGpu
+            usedGpu,
+            HasMoreStages: false
         );
     }
 
+    private static GeneratedGalaxyVolumeData RunProgressiveRefinementOnWorker(
+        PreparedShaderSpirV? spirv,
+        in EvalParams evalParams,
+        ClumpKnot[] knots,
+        int baseRes,
+        int baseTotalVoxels,
+        int baseSlicePixels,
+        Vector3 boundsMin,
+        Vector3 physicalSize,
+        Vector3 boundsCenter,
+        float stepX,
+        float stepY,
+        float stepZ,
+        bool hasDisk,
+        bool isIrregular,
+        float invZ0,
+        float invDustZ0,
+        float dustTau,
+        Basis orientation,
+        Stopwatch sw,
+        CancellationToken ct,
+        ProgressiveVolumeSession session)
+    {
+        RenderingDevice? rd = spirv != null ? RenderingServer.CreateLocalRenderingDevice() : null;
+        Rid evalShader = new();
+        Rid packShader = new();
+        Rid slabShader = new();
+        Rid evalPipeline = new();
+        Rid packPipeline = new();
+        Rid slabPipeline = new();
+
+        try
+        {
+            bool gpuReady = false;
+            if (rd != null && spirv != null)
+            {
+                evalShader = rd.ShaderCreateFromSpirV(spirv.EvalSpirV);
+                packShader = rd.ShaderCreateFromSpirV(spirv.PackSpirV);
+                if (evalShader.IsValid && packShader.IsValid)
+                {
+                    evalPipeline = rd.ComputePipelineCreate(evalShader);
+                    packPipeline = rd.ComputePipelineCreate(packShader);
+                    gpuReady = evalPipeline.IsValid && packPipeline.IsValid;
+                }
+
+                if (gpuReady && spirv.SlabSpirV != null)
+                {
+                    slabShader = rd.ShaderCreateFromSpirV(spirv.SlabSpirV);
+                    if (slabShader.IsValid)
+                    {
+                        slabPipeline = rd.ComputePipelineCreate(slabShader);
+                    }
+                }
+            }
+
+            // Stage 1: 128³ fast base bake (provides exact exposure normalization for higher stages)
+            float globalMaxLum = 1.0f;
+            byte[][]? baseSlices = null;
+            bool usedGpu = false;
+
+            if (gpuReady && rd != null)
+            {
+                baseSlices = TryGenerateBaseOnGpu(
+                    rd, evalShader, packShader, evalPipeline, packPipeline,
+                    in evalParams, knots, baseRes, boundsMin, stepX, stepY, stepZ,
+                    out globalMaxLum
+                );
+                usedGpu = baseSlices != null;
+            }
+
+            if (!usedGpu)
+            {
+                ct.ThrowIfCancellationRequested();
+                baseSlices = GenerateSlicesOnCpu(
+                    evalParams, knots, baseRes, baseTotalVoxels, baseSlicePixels,
+                    boundsMin, stepX, stepY, stepZ, hasDisk, isIrregular, invZ0, invDustZ0, dustTau
+                );
+            }
+
+            bool hasSlabStages = usedGpu && slabPipeline.IsValid;
+            var baseData = new GeneratedGalaxyVolumeData(
+                baseRes,
+                baseSlices!,
+                physicalSize,
+                boundsCenter,
+                orientation,
+                sw.Elapsed.TotalMilliseconds,
+                usedGpu,
+                HasMoreStages: hasSlabStages
+            );
+            session.PushStage(baseData);
+
+            if (!hasSlabStages || rd == null)
+            {
+                return baseData;
+            }
+
+            // Reuse exact 128³ exposure normalization so progressive swaps never flicker brightness
+            float lumNorm = 1.0f / MathF.Max(globalMaxLum * 0.85f, 1e-4f);
+            GeneratedGalaxyVolumeData latest = baseData;
+
+            for (int i = 1; i < ProgressiveResolutions.Length; i++)
+            {
+                if (ct.IsCancellationRequested)
+                    break;
+
+                int targetRes = ProgressiveResolutions[i];
+                bool hasMore = i < ProgressiveResolutions.Length - 1;
+                int interSlabSleepMs = targetRes >= 512 ? 4 : 2;
+                var stageSw = Stopwatch.StartNew();
+
+                byte[][]? refined = TryGenerateSlabbedOnGpu(
+                    rd,
+                    slabShader,
+                    slabPipeline,
+                    in evalParams,
+                    knots,
+                    targetRes,
+                    boundsMin,
+                    physicalSize,
+                    lumNorm,
+                    interSlabSleepMs,
+                    ct
+                );
+                stageSw.Stop();
+
+                if (refined == null || ct.IsCancellationRequested)
+                    break;
+
+                latest = new GeneratedGalaxyVolumeData(
+                    targetRes,
+                    refined,
+                    physicalSize,
+                    boundsCenter,
+                    orientation,
+                    stageSw.Elapsed.TotalMilliseconds,
+                    UsedGpu: true,
+                    HasMoreStages: hasMore
+                );
+                session.PushStage(latest);
+            }
+
+            return latest;
+        }
+        finally
+        {
+            if (rd != null)
+            {
+                if (slabPipeline.IsValid) rd.FreeRid(slabPipeline);
+                if (packPipeline.IsValid) rd.FreeRid(packPipeline);
+                if (evalPipeline.IsValid) rd.FreeRid(evalPipeline);
+                if (slabShader.IsValid) rd.FreeRid(slabShader);
+                if (packShader.IsValid) rd.FreeRid(packShader);
+                if (evalShader.IsValid) rd.FreeRid(evalShader);
+                rd.Free();
+            }
+        }
+    }
+
+    private static PreparedShaderSpirV? PrepareShaderSpirV()
+    {
+        RDShaderSpirV? evalSpirV = LoadShaderSpirV(EvalShaderPath);
+        RDShaderSpirV? packSpirV = LoadShaderSpirV(PackShaderPath);
+        if (evalSpirV == null || packSpirV == null)
+            return null;
+
+        RDShaderSpirV? slabSpirV = LoadShaderSpirV(SlabShaderPath);
+        return new PreparedShaderSpirV
+        {
+            EvalSpirV = evalSpirV,
+            PackSpirV = packSpirV,
+            SlabSpirV = slabSpirV
+        };
+    }
+
+    private static RDShaderSpirV? LoadShaderSpirV(string path)
+    {
+        RDShaderFile? shaderFile = GD.Load<RDShaderFile>(path);
+        if (shaderFile == null)
+        {
+            GD.PushError($"GalaxyVolumeGenerator: Failed to load {path}.");
+            return null;
+        }
+
+        RDShaderSpirV? spirv = shaderFile.GetSpirV();
+        if (spirv == null)
+        {
+            GD.PushError($"GalaxyVolumeGenerator: Failed to retrieve SPIR-V for {path}.");
+            return null;
+        }
+
+        if (!string.IsNullOrEmpty(spirv.CompileErrorCompute))
+        {
+            GD.PushError($"GalaxyVolumeGenerator: Compute shader compile error in {path}: {spirv.CompileErrorCompute}");
+            return null;
+        }
+
+        return spirv;
+    }
+
     private static byte[][]? TryGenerateSlicesOnGpu(
+        PreparedShaderSpirV? spirv,
         in EvalParams evalParams,
         ClumpKnot[] knots,
         int res,
         Vector3 boundsMin,
         float stepX,
         float stepY,
-        float stepZ)
+        float stepZ,
+        out float globalMaxLum)
     {
+        globalMaxLum = 1.0f;
+        if (spirv == null)
+            return null;
+
+        // Create local RenderingDevice on this worker thread so render_thread_id matches all calls
         RenderingDevice? rd = RenderingServer.CreateLocalRenderingDevice();
         if (rd == null)
         {
@@ -639,6 +1071,57 @@ public static class GalaxyVolumeGenerator
         Rid packShader = new();
         Rid evalPipeline = new();
         Rid packPipeline = new();
+
+        try
+        {
+            evalShader = rd.ShaderCreateFromSpirV(spirv.EvalSpirV);
+            packShader = rd.ShaderCreateFromSpirV(spirv.PackSpirV);
+            if (!evalShader.IsValid || !packShader.IsValid)
+            {
+                GD.PushError("GalaxyVolumeGenerator: ShaderCreateFromSpirV failed.");
+                return null;
+            }
+
+            evalPipeline = rd.ComputePipelineCreate(evalShader);
+            packPipeline = rd.ComputePipelineCreate(packShader);
+            if (!evalPipeline.IsValid || !packPipeline.IsValid)
+            {
+                GD.PushError("GalaxyVolumeGenerator: Failed to create compute pipeline(s).");
+                return null;
+            }
+
+            return TryGenerateBaseOnGpu(
+                rd, evalShader, packShader, evalPipeline, packPipeline,
+                in evalParams, knots, res, boundsMin, stepX, stepY, stepZ,
+                out globalMaxLum
+            );
+        }
+        finally
+        {
+            if (packPipeline.IsValid) rd.FreeRid(packPipeline);
+            if (evalPipeline.IsValid) rd.FreeRid(evalPipeline);
+            if (packShader.IsValid) rd.FreeRid(packShader);
+            if (evalShader.IsValid) rd.FreeRid(evalShader);
+            rd.Free();
+        }
+    }
+
+    private static byte[][]? TryGenerateBaseOnGpu(
+        RenderingDevice rd,
+        Rid evalShader,
+        Rid packShader,
+        Rid evalPipeline,
+        Rid packPipeline,
+        in EvalParams evalParams,
+        ClumpKnot[] knots,
+        int res,
+        Vector3 boundsMin,
+        float stepX,
+        float stepY,
+        float stepZ,
+        out float globalMaxLum)
+    {
+        globalMaxLum = 1.0f;
         Rid paramsBuffer = new();
         Rid knotsBuffer = new();
         Rid rawBuffer = new();
@@ -650,19 +1133,6 @@ public static class GalaxyVolumeGenerator
 
         try
         {
-            evalShader = LoadComputeShader(rd, EvalShaderPath);
-            packShader = LoadComputeShader(rd, PackShaderPath);
-            if (!evalShader.IsValid || !packShader.IsValid)
-                return null;
-
-            evalPipeline = rd.ComputePipelineCreate(evalShader);
-            packPipeline = rd.ComputePipelineCreate(packShader);
-            if (!evalPipeline.IsValid || !packPipeline.IsValid)
-            {
-                GD.PushError("GalaxyVolumeGenerator: Failed to create compute pipeline(s).");
-                return null;
-            }
-
             int slicePixels = res * res;
             int totalVoxels = res * slicePixels;
 
@@ -720,6 +1190,10 @@ public static class GalaxyVolumeGenerator
             rd.Submit();
             rd.Sync();
 
+            byte[] statsBytes = rd.BufferGetData(statsBuffer);
+            uint maxBits = statsBytes.Length >= 4 ? BitConverter.ToUInt32(statsBytes, 0) : 0u;
+            globalMaxLum = MathF.Max(BitConverter.UInt32BitsToSingle(maxBits), 1e-5f);
+
             byte[] packed = rd.BufferGetData(packedBuffer);
             int expectedBytes = totalVoxels * 4;
             if (packed.Length < expectedBytes)
@@ -748,48 +1222,136 @@ public static class GalaxyVolumeGenerator
         {
             if (packUniformSet.IsValid) rd.FreeRid(packUniformSet);
             if (evalUniformSet.IsValid) rd.FreeRid(evalUniformSet);
-            if (packPipeline.IsValid) rd.FreeRid(packPipeline);
-            if (evalPipeline.IsValid) rd.FreeRid(evalPipeline);
-            if (packShader.IsValid) rd.FreeRid(packShader);
-            if (evalShader.IsValid) rd.FreeRid(evalShader);
             if (packedBuffer.IsValid) rd.FreeRid(packedBuffer);
             if (rawBuffer.IsValid) rd.FreeRid(rawBuffer);
             if (statsBuffer.IsValid) rd.FreeRid(statsBuffer);
             if (knotsBuffer.IsValid) rd.FreeRid(knotsBuffer);
             if (paramsBuffer.IsValid) rd.FreeRid(paramsBuffer);
             if (packParamsBuffer.IsValid) rd.FreeRid(packParamsBuffer);
-            rd.Free();
         }
     }
 
-    private static Rid LoadComputeShader(RenderingDevice rd, string path)
+    private static byte[][]? TryGenerateSlabbedOnGpu(
+        RenderingDevice rd,
+        Rid slabShader,
+        Rid slabPipeline,
+        in EvalParams evalParams,
+        ClumpKnot[] knots,
+        int targetRes,
+        Vector3 boundsMin,
+        Vector3 physicalSize,
+        float lumNorm,
+        int interSlabSleepMs,
+        CancellationToken ct)
     {
-        RDShaderFile? shaderFile = GD.Load<RDShaderFile>(path);
-        if (shaderFile == null)
-        {
-            GD.PushError($"GalaxyVolumeGenerator: Failed to load {path}.");
-            return new Rid();
-        }
+        Rid paramsBuffer = new();
+        Rid knotsBuffer = new();
+        Rid packedBuffer = new();
+        Rid slabInfoBuffer = new();
+        Rid slabUniformSet = new();
 
-        RDShaderSpirV? spirv = shaderFile.GetSpirV();
-        if (spirv == null)
+        try
         {
-            GD.PushError($"GalaxyVolumeGenerator: Failed to retrieve SPIR-V for {path}.");
-            return new Rid();
-        }
+            float stepX = physicalSize.X / targetRes;
+            float stepY = physicalSize.Y / targetRes;
+            float stepZ = physicalSize.Z / targetRes;
 
-        if (!string.IsNullOrEmpty(spirv.CompileErrorCompute))
-        {
-            GD.PushError($"GalaxyVolumeGenerator: Compute shader compile error in {path}: {spirv.CompileErrorCompute}");
-            return new Rid();
-        }
+            int slicePixels = targetRes * targetRes;
+            int sliceBytes = slicePixels * 4;
+            int slabDepth = Math.Min(RefinementSlabDepth, targetRes);
+            uint slabOutputBytes = (uint)((long)sliceBytes * slabDepth);
 
-        Rid shader = rd.ShaderCreateFromSpirV(spirv);
-        if (!shader.IsValid)
-        {
-            GD.PushError($"GalaxyVolumeGenerator: ShaderCreateFromSpirV failed for {path}.");
+            byte[] evalParamBytes = PackEvalParams(in evalParams, knots.Length, targetRes, boundsMin, stepX, stepY, stepZ);
+            byte[] knotBytes = PackKnots(knots);
+            byte[] initialSlabInfo = PackSlabInfo(0, slabDepth, lumNorm);
+
+            paramsBuffer = rd.StorageBufferCreate((uint)evalParamBytes.Length, evalParamBytes);
+            knotsBuffer = rd.StorageBufferCreate((uint)knotBytes.Length, knotBytes);
+            packedBuffer = rd.StorageBufferCreate(slabOutputBytes);
+            slabInfoBuffer = rd.StorageBufferCreate((uint)initialSlabInfo.Length, initialSlabInfo);
+
+            var uniforms = new Godot.Collections.Array<RDUniform>
+            {
+                CreateStorageUniform(0, paramsBuffer),
+                CreateStorageUniform(1, knotsBuffer),
+                CreateStorageUniform(2, packedBuffer),
+                CreateStorageUniform(3, slabInfoBuffer)
+            };
+            slabUniformSet = rd.UniformSetCreate(uniforms, slabShader, 0);
+            if (!slabUniformSet.IsValid)
+            {
+                GD.PushError($"GalaxyVolumeGenerator: Failed to create slab uniform set for {targetRes}^3.");
+                return null;
+            }
+
+            uint groupsXY = (uint)Math.Max(1, (targetRes + WorkgroupSize - 1) / WorkgroupSize);
+            byte[][] slices = new byte[targetRes][];
+
+            for (int zOffset = 0; zOffset < targetRes; zOffset += slabDepth)
+            {
+                if (ct.IsCancellationRequested)
+                    return null;
+
+                int curDepth = Math.Min(slabDepth, targetRes - zOffset);
+                byte[] slabInfoBytes = PackSlabInfo(zOffset, curDepth, lumNorm);
+                rd.BufferUpdate(slabInfoBuffer, 0, (uint)slabInfoBytes.Length, slabInfoBytes);
+
+                uint groupsZ = (uint)Math.Max(1, (curDepth + WorkgroupSize - 1) / WorkgroupSize);
+
+                long computeList = rd.ComputeListBegin();
+                rd.ComputeListBindComputePipeline(computeList, slabPipeline);
+                rd.ComputeListBindUniformSet(computeList, slabUniformSet, 0);
+                rd.ComputeListDispatch(computeList, groupsXY, groupsXY, groupsZ);
+                rd.ComputeListEnd();
+
+                rd.Submit();
+                rd.Sync();
+
+                uint readBytes = (uint)((long)curDepth * sliceBytes);
+                byte[] slabPacked = rd.BufferGetData(packedBuffer, 0, readBytes);
+                if (slabPacked.Length < readBytes)
+                {
+                    GD.PushError($"GalaxyVolumeGenerator: Short slab readback at z={zOffset} ({slabPacked.Length} < {readBytes}).");
+                    return null;
+                }
+
+                for (int dz = 0; dz < curDepth; dz++)
+                {
+                    byte[] slice = new byte[sliceBytes];
+                    Buffer.BlockCopy(slabPacked, dz * sliceBytes, slice, 0, sliceBytes);
+                    slices[zOffset + dz] = slice;
+                }
+
+                if (interSlabSleepMs > 0 && zOffset + curDepth < targetRes)
+                {
+                    Thread.Sleep(interSlabSleepMs);
+                }
+            }
+
+            return slices;
         }
-        return shader;
+        catch (Exception ex)
+        {
+            GD.PushWarning($"GalaxyVolumeGenerator: {targetRes}^3 slabbed GPU refinement failed ({ex.Message}).");
+            return null;
+        }
+        finally
+        {
+            if (slabUniformSet.IsValid) rd.FreeRid(slabUniformSet);
+            if (slabInfoBuffer.IsValid) rd.FreeRid(slabInfoBuffer);
+            if (packedBuffer.IsValid) rd.FreeRid(packedBuffer);
+            if (knotsBuffer.IsValid) rd.FreeRid(knotsBuffer);
+            if (paramsBuffer.IsValid) rd.FreeRid(paramsBuffer);
+        }
+    }
+
+    private static byte[] PackSlabInfo(int zOffset, int slabDepth, float lumNorm)
+    {
+        byte[] bytes = new byte[32];
+        Buffer.BlockCopy(BitConverter.GetBytes(zOffset), 0, bytes, 0, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(slabDepth), 0, bytes, 4, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(lumNorm), 0, bytes, 16, 4);
+        return bytes;
     }
 
     private static RDUniform CreateStorageUniform(int binding, Rid buffer)

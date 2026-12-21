@@ -97,6 +97,7 @@ public partial class GalaxyDotFieldManager : Node3D
 	private Vector3 _lastScaleCamPos = new(float.NaN, float.NaN, float.NaN);
 	private bool _isLeftMouseDown = false;
 	private Vector2 _leftMouseDownPos = Vector2.Zero;
+	private bool _isTransitioningScene = false;
 
 	private GalaxyCluster? _inspectedCluster;
 	private ulong _inspectedClusterSeed;
@@ -374,8 +375,8 @@ public partial class GalaxyDotFieldManager : Node3D
 		{
 			if (SelectedGalaxy != null)
 			{
+				GetViewport()?.SetInputAsHandled();
 				EnterSelectedGalaxyScene();
-				GetViewport().SetInputAsHandled();
 			}
 			return;
 		}
@@ -387,7 +388,7 @@ public partial class GalaxyDotFieldManager : Node3D
 				if (_hoveredGalaxyIndex >= 0)
 				{
 					SelectHoveredGalaxy();
-					GetViewport().SetInputAsHandled();
+					GetViewport()?.SetInputAsHandled();
 				}
 			}
 			else if (mouseButton.ButtonIndex == MouseButton.Left)
@@ -418,8 +419,10 @@ public partial class GalaxyDotFieldManager : Node3D
 	public void EnterSelectedGalaxyScene()
 	{
 		Galaxy? galaxy = SelectedGalaxy;
-		if (ChunkManager == null || !IsInstanceValid(ChunkManager) || galaxy == null)
+		if (_isTransitioningScene || ChunkManager == null || !IsInstanceValid(ChunkManager) || galaxy == null)
 			return;
+
+		_isTransitioningScene = true;
 
 		Transform3D camTransform = Transform3D.Identity;
 		float camYaw = 0.0f;
@@ -447,11 +450,7 @@ public partial class GalaxyDotFieldManager : Node3D
 			galaxy
 		);
 
-		Error err = GetTree().ChangeSceneToFile(UniverseMapState.GalaxyScenePath);
-		if (err != Error.Ok)
-		{
-			GD.PushError($"GalaxyDotFieldManager: Failed to open galaxy scene ({err}).");
-		}
+		GetTree().CallDeferred(SceneTree.MethodName.ChangeSceneToFile, UniverseMapState.GalaxyScenePath);
 	}
 
 	public void RestoreSelection(GalaxyCluster cluster, int galaxyIndex)

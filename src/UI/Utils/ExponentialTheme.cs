@@ -66,6 +66,12 @@ public static class ExponentialTheme
 
     public const int CloseButtonSize = 26;
 
+    public const int SidebarPaddingH = 8;
+    public const int SidebarPaddingV = 8;
+    public const int SidebarSeparation = 6;
+    public const float SidebarMarginRight = 10.0f;
+    public const float SidebarMinTabWidth = 136.0f;
+
     public const float DefaultPanelWidth = 384.0f;
     public const float DefaultPanelMargin = 20.0f;
     public const float SettleOffsetY = 8.0f;
@@ -191,6 +197,42 @@ public static class ExponentialTheme
         CornerRadiusBottomRight = ButtonCornerRadius
     };
 
+    public static StyleBoxFlat CreateSidebarStyleBox() => new()
+    {
+        BgColor = PanelBackground,
+        BorderColor = PanelBorder,
+        BorderWidthLeft = BorderWidth,
+        BorderWidthTop = BorderWidth,
+        BorderWidthRight = BorderWidth,
+        BorderWidthBottom = BorderWidth,
+        CornerRadiusTopLeft = PanelCornerRadius,
+        CornerRadiusTopRight = PanelCornerRadius,
+        CornerRadiusBottomLeft = PanelCornerRadius,
+        CornerRadiusBottomRight = PanelCornerRadius,
+        ContentMarginLeft = SidebarPaddingH,
+        ContentMarginRight = SidebarPaddingH,
+        ContentMarginTop = SidebarPaddingV,
+        ContentMarginBottom = SidebarPaddingV
+    };
+
+    public static StyleBoxFlat CreateSidebarTabStyleBox(Color bgColor, Color borderColor) => new()
+    {
+        BgColor = bgColor,
+        BorderColor = borderColor,
+        BorderWidthLeft = BorderWidth,
+        BorderWidthTop = BorderWidth,
+        BorderWidthRight = BorderWidth,
+        BorderWidthBottom = BorderWidth,
+        CornerRadiusTopLeft = ButtonCornerRadius,
+        CornerRadiusTopRight = ButtonCornerRadius,
+        CornerRadiusBottomLeft = ButtonCornerRadius,
+        CornerRadiusBottomRight = ButtonCornerRadius,
+        ContentMarginLeft = 10,
+        ContentMarginRight = 10,
+        ContentMarginTop = 6,
+        ContentMarginBottom = 6
+    };
+
     public static void ApplyPanelStyle(PanelContainer panel) =>
         panel.AddThemeStyleboxOverride("panel", CreatePanelStyleBox());
 
@@ -264,11 +306,12 @@ public static class ExponentialTheme
         return sep;
     }
 
-    public static Button CreateCloseButton(Action onPressed)
+    public static Button CreateHeaderIconButton(string glyph, Action onPressed, string tooltip = "")
     {
         var btn = new Button
         {
-            Text = "\u00d7",
+            Text = glyph,
+            TooltipText = tooltip,
             CustomMinimumSize = new Vector2(CloseButtonSize, CloseButtonSize),
             SizeFlagsVertical = Control.SizeFlags.ShrinkBegin,
             FocusMode = Control.FocusModeEnum.None,
@@ -285,6 +328,39 @@ public static class ExponentialTheme
         btn.AddThemeColorOverride("font_hover_color", TextPrimary);
         btn.AddThemeColorOverride("font_pressed_color", TextPrimary);
         btn.AddThemeFontSizeOverride("font_size", FontSizeCloseButton);
+        btn.Pressed += onPressed;
+
+        return btn;
+    }
+
+    public static Button CreateCloseButton(Action onPressed) =>
+        CreateHeaderIconButton("\u00d7", onPressed, "Close");
+
+    public static Button CreateMinimizeButton(Action onPressed) =>
+        CreateHeaderIconButton("\u2212", onPressed, "Minimize to sidebar");
+
+    public static Button CreateSidebarTabButton(string text, Action onPressed, string tooltip = "Restore panel")
+    {
+        var btn = new Button
+        {
+            Text = text,
+            TooltipText = tooltip,
+            Alignment = HorizontalAlignment.Left,
+            CustomMinimumSize = new Vector2(SidebarMinTabWidth, 0.0f),
+            FocusMode = Control.FocusModeEnum.None,
+            MouseDefaultCursorShape = Control.CursorShape.PointingHand
+        };
+
+        var emptyStyle = new StyleBoxEmpty();
+        btn.AddThemeFontOverride("font", RegularFont);
+        btn.AddThemeFontSizeOverride("font_size", FontSizeBody);
+        btn.AddThemeColorOverride("font_color", TextPrimary);
+        btn.AddThemeColorOverride("font_hover_color", TextPrimary);
+        btn.AddThemeColorOverride("font_pressed_color", TextPrimary);
+        btn.AddThemeStyleboxOverride("normal", CreateSidebarTabStyleBox(InsetBackground, InsetBorder));
+        btn.AddThemeStyleboxOverride("focus", emptyStyle);
+        btn.AddThemeStyleboxOverride("hover", CreateSidebarTabStyleBox(ButtonHoverBackground, PanelBorder));
+        btn.AddThemeStyleboxOverride("pressed", CreateSidebarTabStyleBox(ButtonPressedBackground, PanelBorder));
         btn.Pressed += onPressed;
 
         return btn;

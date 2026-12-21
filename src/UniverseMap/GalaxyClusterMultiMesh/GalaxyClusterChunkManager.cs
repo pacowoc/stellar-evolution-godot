@@ -20,10 +20,19 @@ public partial class GalaxyClusterChunkManager : Node3D
     [Export] public bool FocusCameraOnSelect { get; set; } = true;
     [Export] public float PickingRadiusMultiplier { get; set; } = 1.0f;
     [Export] public int MaxPickingRadiusChunks { get; set; } = 3;
+    [Export] public int MaxChunkFinalizesPerFrame { get; set; } = 8;
     [Export] public float DistanceFadeStrength { get; set; } = 1.0f;
     [Export] public Camera3D? TargetCamera { get; set; }
 
     public GenerationContext Context => GenerationContext ??= CreateInitialContext();
+
+    public int RenderDistance
+    {
+        get => SpawnDistance;
+        set => SpawnDistance = value;
+    }
+
+    public int LoadDistance => Context.GetSafeChunkLoadDistance();
 
     public int SpawnDistance
     {
@@ -71,6 +80,9 @@ public partial class GalaxyClusterChunkManager : Node3D
 
     protected GalaxyClusterChunkFactory? _factory;
     protected readonly Dictionary<Vector3I, GalaxyClusterChunk> _activeChunks = [];
+    private readonly HashSet<Vector3I> _pendingChunks = [];
+    private int _generationVersion;
+    private bool _pendingSavedSessionRestore;
 
     protected GalaxyClusterChunk? _hoveredChunk;
     protected int _hoveredClusterIndex = -1;
@@ -121,53 +133,61 @@ public partial class GalaxyClusterChunkManager : Node3D
 
         // Initialize center chunk based strictly on the current camera location
         CenterChunk = GetCurrentCameraChunk();
+        _pendingSavedSessionRestore = UniverseMapState.HasSavedClusterState;
 
         Refresh();
         EnsureGalaxyDotFieldManager();
 
-        if (UniverseMapState.HasSavedClusterState)
+        if (_pendingSavedSessionRestore)
         {
-            CallDeferred(MethodName.RestoreSavedClusterSession);
+            TryRestoreSavedClusterSession();
         }
     }
 
-    private void RestoreSavedClusterSession()
+    private void TryRestoreSavedClusterSession()
     {
-        if (!UniverseMapState.HasSavedClusterState)
+        if (!_pendingSavedSessionRestore)
             return;
+
+        if (!UniverseMapState.HasSavedClusterState)
+        {
+            _pendingSavedSessionRestore = false;
+            return;
+        }
 
         Vector3I chunkCoord = UniverseMapState.SavedMotherClusterChunk;
         ulong clusterSeed = UniverseMapState.SavedMotherClusterSeed;
         int galaxyIndex = UniverseMapState.SavedGalaxyIndex;
 
         GalaxyClusterChunk? chunk = GetChunk(chunkCoord);
-        if (chunk != null && IsInstanceValid(chunk))
+        if (chunk == null || !IsInstanceValid(chunk))
+            return;
+
+        int foundIndex = -1;
+        for (int i = 0; i < chunk.Clusters.Count; i++)
         {
-            int foundIndex = -1;
-            for (int i = 0; i < chunk.Clusters.Count; i++)
+            if (chunk.Clusters[i].Seed == clusterSeed)
             {
-                if (chunk.Clusters[i].Seed == clusterSeed)
-                {
-                    foundIndex = i;
-                    break;
-                }
-            }
-
-            if (foundIndex >= 0)
-            {
-                _selectedChunk = chunk;
-                _selectedClusterIndex = foundIndex;
-                IsInspectingSelectedCluster = true;
-                RefreshClusterVisual(_selectedChunk, _selectedClusterIndex);
-
-                GalaxyCluster cluster = chunk.Clusters[foundIndex];
-                if (_galaxyDotManager != null && IsInstanceValid(_galaxyDotManager))
-                {
-                    _galaxyDotManager.RestoreSelection(cluster, galaxyIndex);
-                }
+                foundIndex = i;
+                break;
             }
         }
 
+        if (foundIndex >= 0)
+        {
+            _selectedChunk = chunk;
+            _selectedClusterIndex = foundIndex;
+            IsInspectingSelectedCluster = true;
+            RefreshClusterVisual(_selectedChunk, _selectedClusterIndex);
+
+            GalaxyCluster cluster = chunk.Clusters[foundIndex];
+            if (_galaxyDotManager != null && IsInstanceValid(_galaxyDotManager))
+            {
+                _galaxyDotManager.RestoreSelection(cluster, galaxyIndex);
+            }
+        }
+
+        _pendingSavedSessionRestore = false;
         UniverseMapState.ClearSavedClusterState();
     }
 
@@ -187,6 +207,9 @@ public partial class GalaxyClusterChunkManager : Node3D
     public void Regenerate()
     {
         ClearSelection();
+        _generationVersion++;
+        _pendingChunks.Clear();
+        _factory?.CancelAllPending(_generationVersion);
 
         List<Vector3I> allCoords = [.. _activeChunks.Keys];
         foreach (Vector3I coord in allCoords)
@@ -251,6 +274,13 @@ public partial class GalaxyClusterChunkManager : Node3D
         {
             Vector3I cameraChunk = GetCurrentCameraChunk();
             SetCenterChunk(cameraChunk);
+        }
+
+        DrainCompletedChunks();
+
+        if (_pendingSavedSessionRestore)
+        {
+            TryRestoreSavedClusterSession();
         }
 
         if (EnablePicking)
@@ -476,14 +506,18 @@ public partial class GalaxyClusterChunkManager : Node3D
     }
 
     /// <summary>
-    /// Refreshes active chunks with desynced spawn and despawn distances (hysteresis).
-    /// Chunks beyond despawnDistance are removed; chunks within spawnDistance are spawned.
+    /// Refreshes active chunks using concentric shells:
+    /// render range (<paramref name="spawnDistance"/>) chunks are visible and pickable,
+    /// load range (<c>render + 1</c>) chunks are pre-computed asynchronously off-thread with <c>Visible = false</c>,
+    /// and chunks beyond <paramref name="despawnDistance"/> (at least load range) are despawned.
     /// </summary>
     public void Refresh(Vector3I center, int spawnDistance, int despawnDistance, long seed)
     {
         CenterChunk = center;
-        SpawnDistance = spawnDistance;
-        DespawnDistance = Mathf.Max(despawnDistance, spawnDistance);
+        SpawnDistance = Math.Max(0, spawnDistance);
+        int renderDist = Context.GetSafeChunkRenderDistance();
+        int loadDist = Context.GetSafeChunkLoadDistance();
+        DespawnDistance = Mathf.Max(despawnDistance, loadDist);
         Seed = seed;
 
         if (_factory == null)
@@ -491,17 +525,61 @@ public partial class GalaxyClusterChunkManager : Node3D
             InitializeFactory();
         }
 
-        // Despawn chunks whose distance from center exceeds despawnDistance
+        GenerationContext ctx = Context;
+        int renderRadiusSq = renderDist * renderDist;
+        int loadRadiusSq = loadDist * loadDist;
         int despawnRadiusSq = DespawnDistance * DespawnDistance;
-        List<Vector3I> toRemove = [];
 
-        foreach (Vector3I coord in _activeChunks.Keys)
+        _factory?.UpdatePriorityCenter(center, loadDist, _generationVersion);
+
+        // Prune out-of-range pending requests tracked on the main thread
+        if (_pendingChunks.Count > 0)
         {
+            List<Vector3I> pendingToDrop = [];
+            foreach (Vector3I coord in _pendingChunks)
+            {
+                Vector3I diff = coord - center;
+                int distSq = diff.X * diff.X + diff.Y * diff.Y + diff.Z * diff.Z;
+                if (distSq > loadRadiusSq)
+                {
+                    pendingToDrop.Add(coord);
+                }
+            }
+
+            foreach (Vector3I coord in pendingToDrop)
+            {
+                _pendingChunks.Remove(coord);
+            }
+        }
+
+        // Despawn chunks whose distance from center exceeds DespawnDistance; update visibility for remaining chunks
+        List<Vector3I> toRemove = [];
+        foreach (KeyValuePair<Vector3I, GalaxyClusterChunk> kvp in _activeChunks)
+        {
+            Vector3I coord = kvp.Key;
+            GalaxyClusterChunk chunk = kvp.Value;
             Vector3I diff = coord - center;
             int distSq = diff.X * diff.X + diff.Y * diff.Y + diff.Z * diff.Z;
             if (distSq > despawnRadiusSq)
             {
                 toRemove.Add(coord);
+            }
+            else if (IsInstanceValid(chunk))
+            {
+                bool shouldBeVisible = distSq <= renderRadiusSq;
+                if (chunk.Visible != shouldBeVisible)
+                {
+                    chunk.Visible = shouldBeVisible;
+                    if (!shouldBeVisible && _hoveredChunk == chunk)
+                    {
+                        GalaxyClusterChunk? prevHoveredChunk = _hoveredChunk;
+                        int prevHoveredIndex = _hoveredClusterIndex;
+                        _hoveredChunk = null;
+                        _hoveredClusterIndex = -1;
+                        RefreshClusterVisual(prevHoveredChunk, prevHoveredIndex);
+                        EmitSignal(SignalClusterUnhovered);
+                    }
+                }
             }
         }
 
@@ -510,20 +588,25 @@ public partial class GalaxyClusterChunkManager : Node3D
             DespawnChunk(coord);
         }
 
-        // Spawn chunks that are within spawnDistance and not yet active
-        int spawnRadiusSq = SpawnDistance * SpawnDistance;
-        for (int x = -SpawnDistance; x <= SpawnDistance; x++)
+        // Enqueue missing chunks within loadDistance (renderDistance + 1) onto the background GPU worker thread
+        if (_factory != null && _factory.EnsureInitialized(ctx.GetClampedCellsPerAxis()))
         {
-            for (int y = -SpawnDistance; y <= SpawnDistance; y++)
+            for (int x = -loadDist; x <= loadDist; x++)
             {
-                for (int z = -SpawnDistance; z <= SpawnDistance; z++)
+                for (int y = -loadDist; y <= loadDist; y++)
                 {
-                    if (x * x + y * y + z * z <= spawnRadiusSq)
+                    for (int z = -loadDist; z <= loadDist; z++)
                     {
-                        Vector3I coord = center + new Vector3I(x, y, z);
-                        if (!_activeChunks.ContainsKey(coord))
+                        if (x * x + y * y + z * z <= loadRadiusSq)
                         {
-                            SpawnChunk(coord, seed);
+                            Vector3I coord = center + new Vector3I(x, y, z);
+                            if (!_activeChunks.ContainsKey(coord) && !_pendingChunks.Contains(coord))
+                            {
+                                if (_factory.EnqueueChunk(coord, ctx, _generationVersion))
+                                {
+                                    _pendingChunks.Add(coord);
+                                }
+                            }
                         }
                     }
                 }
@@ -531,6 +614,64 @@ public partial class GalaxyClusterChunkManager : Node3D
         }
 
         EmitSignal(SignalChunksRefreshed);
+    }
+
+    private void DrainCompletedChunks()
+    {
+        if (_factory == null)
+            return;
+
+        GenerationContext ctx = Context;
+        int renderDist = ctx.GetSafeChunkRenderDistance();
+        int renderRadiusSq = renderDist * renderDist;
+        int despawnRadiusSq = DespawnDistance * DespawnDistance;
+        float chunkSize = ctx.GetSafeChunkSize();
+        float fadeMax = Math.Max(1, renderDist) * chunkSize;
+        int maxPerFrame = Math.Max(1, MaxChunkFinalizesPerFrame);
+        int finalized = 0;
+
+        while (finalized < maxPerFrame && _factory.TryDequeueCompleted(out CompletedChunkData completed))
+        {
+            _pendingChunks.Remove(completed.ChunkCoord);
+
+            if (completed.GenerationVersion != _generationVersion)
+                continue;
+
+            if (_activeChunks.ContainsKey(completed.ChunkCoord))
+                continue;
+
+            Vector3I diff = completed.ChunkCoord - CenterChunk;
+            int distSq = diff.X * diff.X + diff.Y * diff.Y + diff.Z * diff.Z;
+            if (distSq > despawnRadiusSq)
+                continue;
+
+            List<GalaxyCluster> clusters = GalaxyClusterChunkFactory.MaterializeClusters(
+                completed.ChunkCoord,
+                ctx,
+                completed.Clusters
+            );
+
+            GalaxyClusterChunk chunk = new(
+                completed.ChunkCoord,
+                ctx,
+                clusters,
+                fadeMax,
+                DistanceFadeStrength)
+            {
+                Name = $"Chunk_{completed.ChunkCoord.X}_{completed.ChunkCoord.Y}_{completed.ChunkCoord.Z}",
+                Visible = distSq <= renderRadiusSq
+            };
+
+            chunk.Position = (Vector3)completed.ChunkCoord * chunkSize;
+            AddChild(chunk);
+            _activeChunks[completed.ChunkCoord] = chunk;
+            finalized++;
+        }
+
+        if (finalized > 0)
+        {
+            EmitSignal(SignalChunksRefreshed);
+        }
     }
 
     /// <summary>
@@ -559,19 +700,24 @@ public partial class GalaxyClusterChunkManager : Node3D
             return null;
         }
 
+        int renderDist = ctx.GetSafeChunkRenderDistance();
+        Vector3I diff = chunkCoord - CenterChunk;
+        int distSq = diff.X * diff.X + diff.Y * diff.Y + diff.Z * diff.Z;
         GalaxyClusterChunk chunk = new(
             _factory,
             chunkCoord,
             ctx,
-            ctx.GetSafeChunkDespawnDistance() * ctx.GetSafeChunkSize(),
+            Math.Max(1, renderDist) * ctx.GetSafeChunkSize(),
             DistanceFadeStrength)
         {
-            Name = $"Chunk_{chunkCoord.X}_{chunkCoord.Y}_{chunkCoord.Z}"
+            Name = $"Chunk_{chunkCoord.X}_{chunkCoord.Y}_{chunkCoord.Z}",
+            Visible = distSq <= renderDist * renderDist
         };
 
         chunk.Position = (Vector3)chunkCoord * ctx.GetSafeChunkSize();
         AddChild(chunk);
         _activeChunks[chunkCoord] = chunk;
+        _pendingChunks.Remove(chunkCoord);
 
         return chunk;
     }
@@ -654,7 +800,7 @@ public partial class GalaxyClusterChunkManager : Node3D
 
         foreach (GalaxyClusterChunk chunk in _activeChunks.Values)
         {
-            if (!IsInstanceValid(chunk))
+            if (!IsInstanceValid(chunk) || !chunk.Visible)
                 continue;
 
             // Limit picking to within 3 chunks in radius from camera
