@@ -48,16 +48,22 @@ public partial class GalaxyViewController : Node3D
 
 	private UiSidebar? _sidebar;
 	private PanelContainer? _galaxyPanel;
+	private StarSearchPanel? _starSearchPanel;
 	private const string GalaxyHudSidebarId = "galaxy_hud";
 	private const string ObjectPanelSidebarId = "object_info";
+	private const string SearchPanelSidebarId = "star_search";
 	private string _currentObjectSidebarTitle = "Object";
 	private bool _hasActiveObjectSelection;
+	private float _searchRefreshAccum;
 
 	private PanelContainer? _objectPanel;
 	private Label? _objTypeLabel;
 	private Label? _objNameLabel;
 	private MathLabel? _objHeroLabel;
 	private MathLabel? _objSubLabel;
+	private ScrollContainer? _objScroll;
+	private StarDiagramsControl? _starDiagrams;
+	private HSeparator? _objDiagramsSep;
 	private VBoxContainer? _objRowsBox;
 
 	private GalaxyVolumeGenerator.ProgressiveVolumeSession? _refinementSession;
@@ -390,6 +396,28 @@ public partial class GalaxyViewController : Node3D
 
 		rootVBox.AddChild(ExponentialTheme.CreateHairlineSeparator());
 
+		var searchButton = new Button
+		{
+			Text = "\u2315  SEARCH ACTIVE STARS  (/)",
+			FocusMode = Control.FocusModeEnum.None,
+			MouseDefaultCursorShape = Control.CursorShape.PointingHand
+		};
+		searchButton.AddThemeFontOverride("font", ExponentialTheme.RegularFont);
+		searchButton.AddThemeFontSizeOverride("font_size", ExponentialTheme.FontSizeBody);
+		searchButton.AddThemeColorOverride("font_color", ExponentialTheme.TextPrimary);
+		searchButton.AddThemeColorOverride("font_hover_color", ExponentialTheme.TextPrimary);
+		searchButton.AddThemeStyleboxOverride("normal", ExponentialTheme.CreateFlatButtonStyleBox(
+			ExponentialTheme.InsetBackground
+		));
+		searchButton.AddThemeStyleboxOverride("hover", ExponentialTheme.CreateFlatButtonStyleBox(
+			ExponentialTheme.ButtonHoverBackground
+		));
+		searchButton.AddThemeStyleboxOverride("pressed", ExponentialTheme.CreateFlatButtonStyleBox(
+			ExponentialTheme.ButtonPressedBackground
+		));
+		searchButton.Pressed += () => OpenStarSearchPanel(focusInput: true);
+		rootVBox.AddChild(searchButton);
+
 		var smbhButton = new Button
 		{
 			Text = "\u25ce  CENTRAL BLACK HOLE",
@@ -436,13 +464,24 @@ public partial class GalaxyViewController : Node3D
 		rootVBox.AddChild(backButton);
 
 		rootVBox.AddChild(ExponentialTheme.CreateLabel(
-			"Drag rotate  \u00b7  WASD/QE fly  \u00b7  Scroll zoom  \u00b7  Click star  \u00b7  H UI  \u00b7  R reset",
+			"Drag rotate  \u00b7  WASD/QE fly  \u00b7  Scroll zoom  \u00b7  / search  \u00b7  H UI  \u00b7  R reset",
 			ExponentialTheme.FontSizeCaption,
 			ExponentialTheme.TextFooter,
 			alignment: HorizontalAlignment.Center
 		));
 
 		BuildObjectInspectionPanel(uiLayer);
+
+		_starSearchPanel = new StarSearchPanel
+		{
+			Name = "StarSearchPanel",
+			Visible = false
+		};
+		_starSearchPanel.StarChosen += OnSearchStarChosen;
+		_starSearchPanel.FilterChanged += OnSearchFilterChanged;
+		_starSearchPanel.MinimizeRequested += MinimizeSearchPanel;
+		_starSearchPanel.CloseRequested += CloseSearchPanel;
+		uiLayer.AddChild(_starSearchPanel);
 	}
 
 	private void BuildObjectInspectionPanel(CanvasLayer uiLayer)
@@ -519,9 +558,50 @@ public partial class GalaxyViewController : Node3D
 
 		root.AddChild(ExponentialTheme.CreateHairlineSeparator());
 
+		_objScroll = new ScrollContainer
+		{
+			HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+			VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
+			CustomMinimumSize = new Vector2(0.0f, 380.0f)
+		};
+		root.AddChild(_objScroll);
+
+		var scrollContent = new VBoxContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+		};
+		scrollContent.AddThemeConstantOverride("separation", ExponentialTheme.SectionSeparation);
+		_objScroll.AddChild(scrollContent);
+
+		_starDiagrams = new StarDiagramsControl();
+		scrollContent.AddChild(_starDiagrams);
+
+		_objDiagramsSep = ExponentialTheme.CreateHairlineSeparator();
+		_objDiagramsSep.Visible = false;
+		scrollContent.AddChild(_objDiagramsSep);
+
 		_objRowsBox = new VBoxContainer();
 		_objRowsBox.AddThemeConstantOverride("separation", ExponentialTheme.RowSeparation);
-		root.AddChild(_objRowsBox);
+		scrollContent.AddChild(_objRowsBox);
+	}
+
+	private void SetObjectPanelWidth(float width)
+	{
+		if (_objectPanel == null)
+			return;
+		_objectPanel.OffsetRight = ExponentialTheme.DefaultPanelMargin + width;
+		_objectPanel.CustomMinimumSize = new Vector2(width, 0.0f);
+	}
+
+	private void UpdateObjectScrollHeight(bool hasDiagrams)
+	{
+		if (_objScroll == null)
+			return;
+		float vpH = GetViewport()?.GetVisibleRect().Size.Y ?? 720.0f;
+		float targetH = hasDiagrams
+			? Math.Clamp(vpH - 190.0f, 280.0f, 760.0f)
+			: Math.Clamp(vpH - 210.0f, 150.0f, 220.0f);
+		_objScroll.CustomMinimumSize = new Vector2(0.0f, targetH);
 	}
 
 	private void ClearObjRows()
@@ -555,9 +635,20 @@ public partial class GalaxyViewController : Node3D
 			? $"{star.RadiusSolar * 695700.0:F0} km"
 			: $"{star.RadiusSolar:F2} R_\u2609";
 		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Surface Grav.  log g").Text = $"{star.LogG:F2}";
+		double vEsc = StellarEvolutionModel.ComputeEscapeVelocityKmS(star.CurrentMassSolar, star.RadiusSolar, star.State);
+		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Escape Vel.  v_{esc}").Text = star.State == StellarEvolutionState.BlackHole
+			? "c (299,792 km/s)"
+			: (vEsc >= 100_000.0 ? $"{AstronomicalUnits.FormatScientificMath(vEsc, 2)} km/s" : $"{vEsc:N0} km/s");
 		if (star.State != StellarEvolutionState.BlackHole)
 		{
+			double rho = StellarEvolutionModel.ComputeMeanDensityGCm3(star.CurrentMassSolar, star.RadiusSolar);
+			ExponentialTheme.AddKeyValueRow(_objRowsBox, "Mean Density  \u03c1").Text = $"{AstronomicalUnits.FormatScientificMath(rho, 2)} g/cm^3";
 			ExponentialTheme.AddKeyValueRow(_objRowsBox, "Abs. Mag  M_V").Text = $"{star.AbsoluteMagV:F2}";
+			(double InnerAu, double OuterAu)? hz = StellarEvolutionModel.ComputeHabitableZoneAu(star);
+			if (hz.HasValue)
+			{
+				ExponentialTheme.AddKeyValueRow(_objRowsBox, "Habitable Zone").Text = $"{hz.Value.InnerAu:F2} \u2013 {hz.Value.OuterAu:F2} AU";
+			}
 		}
 		if (star.State == StellarEvolutionState.BlackHole)
 		{
@@ -587,6 +678,12 @@ public partial class GalaxyViewController : Node3D
 		{
 			ExponentialTheme.AddKeyValueRow(_objRowsBox, "Host Nebula").Text = hostNebula.Value.Name;
 		}
+		SetObjectPanelWidth(star.State == StellarEvolutionState.BlackHole
+			? ExponentialTheme.DefaultPanelWidth
+			: ExponentialTheme.StarPanelWidth);
+		_starDiagrams?.SetStar(star);
+		if (_objDiagramsSep != null) _objDiagramsSep.Visible = true;
+		UpdateObjectScrollHeight(hasDiagrams: true);
 		_hasActiveObjectSelection = true;
 		_currentObjectSidebarTitle = _objNameLabel!.Text;
 		if (_sidebar != null && _sidebar.IsMinimized(ObjectPanelSidebarId))
@@ -617,6 +714,10 @@ public partial class GalaxyViewController : Node3D
 		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Metallicity  [Fe/H]").Text = $"{nebula.MetallicityFeH:+0.00;-0.00} dex";
 		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Alpha Ratio  [\u03b1/Fe]").Text = $"{nebula.AlphaOverFe:+0.00;-0.00} dex";
 		ExponentialTheme.AddKeyValueRow(_objRowsBox, "IMF Turnover  m_c").Text = $"{nebula.ImfTurnoverMassSolar:F2} M_\u2609";
+		SetObjectPanelWidth(ExponentialTheme.DefaultPanelWidth);
+		_starDiagrams?.Clear();
+		if (_objDiagramsSep != null) _objDiagramsSep.Visible = false;
+		UpdateObjectScrollHeight(hasDiagrams: false);
 		_hasActiveObjectSelection = true;
 		_currentObjectSidebarTitle = nebula.Name;
 		if (_sidebar != null && _sidebar.IsMinimized(ObjectPanelSidebarId))
@@ -666,6 +767,10 @@ public partial class GalaxyViewController : Node3D
 		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Influence Rad.  R_{infl}").Text = $"{smbh.SphereOfInfluencePc:F2} pc (\u03c3={smbh.BulgeVelocityDispersionKmS:F0} km/s)";
 		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Relativistic Jet").Text = smbh.HasRelativisticJet ? "Active (Blandford\u2013Znajek)" : "None / Dormant";
 
+		SetObjectPanelWidth(ExponentialTheme.DefaultPanelWidth);
+		_starDiagrams?.SetSmbh(smbh);
+		if (_objDiagramsSep != null) _objDiagramsSep.Visible = true;
+		UpdateObjectScrollHeight(hasDiagrams: true);
 		_hasActiveObjectSelection = true;
 		_currentObjectSidebarTitle = smbh.Name;
 		if (_sidebar != null && _sidebar.IsMinimized(ObjectPanelSidebarId))
@@ -694,9 +799,81 @@ public partial class GalaxyViewController : Node3D
 		}
 	}
 
+	private bool IsTextInputFocused() =>
+		GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit;
+
+	private void OpenStarSearchPanel(bool focusInput)
+	{
+		if (_starSearchPanel == null)
+			return;
+		if (_sidebar != null && _sidebar.IsMinimized(SearchPanelSidebarId))
+		{
+			_sidebar.RestorePanel(SearchPanelSidebarId);
+		}
+		else
+		{
+			_starSearchPanel.Visible = true;
+		}
+		if (_starManager != null && IsInstanceValid(_starManager))
+		{
+			_starSearchPanel.SyncWithStarManager(_starManager, _camera, force: true);
+		}
+		if (focusInput)
+		{
+			_starSearchPanel.FocusInput();
+		}
+	}
+
+	private void MinimizeSearchPanel()
+	{
+		if (_sidebar != null && _starSearchPanel != null)
+		{
+			_sidebar.MinimizePanel(SearchPanelSidebarId, "Star Search", _starSearchPanel);
+		}
+	}
+
+	private void CloseSearchPanel()
+	{
+		_sidebar?.RemoveMinimized(SearchPanelSidebarId);
+		if (_starSearchPanel != null)
+		{
+			_starSearchPanel.Visible = false;
+		}
+		_starManager?.SetStarFilter(null, _camera, isolateIn3D: false);
+	}
+
+	private void OnSearchStarChosen(StarStats star, Vector3 worldPos)
+	{
+		if (_starManager == null || !IsInstanceValid(_starManager))
+			return;
+
+		Vector3 exactPos = _starManager.SelectStar(star);
+		float curDist = _cameraPos.DistanceTo(exactPos);
+		float standoff = Math.Min(curDist, MathF.Max(_starManager.CurrentRenderRadiusDisplay * 0.35f, MinDistance * 4.0f));
+		FocusOnTarget(exactPos.LengthSquared() > 1e-12f ? exactPos : worldPos, standoff);
+	}
+
+	private void OnSearchFilterChanged(StarSearchQuery query, bool isolateIn3D)
+	{
+		if (_starManager == null || !IsInstanceValid(_starManager))
+			return;
+
+		if (isolateIn3D && query.HasActiveFilter)
+		{
+			StarSearchQuery captured = query;
+			_starManager.SetStarFilter((s, d) => StarSearchFilter.Matches(s, d, captured), _camera, isolateIn3D: true);
+		}
+		else
+		{
+			_starManager.SetStarFilter(null, _camera, isolateIn3D: false);
+		}
+	}
+
 	private void HideObjectPanel()
 	{
 		_hasActiveObjectSelection = false;
+		_starDiagrams?.Clear();
+		if (_objDiagramsSep != null) _objDiagramsSep.Visible = false;
 		_sidebar?.RemoveMinimized(ObjectPanelSidebarId);
 		if (_objectPanel != null)
 		{
@@ -765,16 +942,19 @@ public partial class GalaxyViewController : Node3D
 			camChanged = true;
 		}
 
-		// Camera-relative WASD / Q/E exploration inside the galaxy
+		// Camera-relative WASD / Q/E exploration inside the galaxy (suppressed while typing in search bar)
 		Vector3 move = Vector3.Zero;
-		Vector3 fwd = -_camera.GlobalTransform.Basis.Z.Normalized();
-		Vector3 right = _camera.GlobalTransform.Basis.X.Normalized();
-		if (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up)) move += fwd;
-		if (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down)) move -= fwd;
-		if (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right)) move += right;
-		if (Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left)) move -= right;
-		if (Input.IsKeyPressed(Key.E) || Input.IsKeyPressed(Key.Space)) move += Vector3.Up;
-		if (Input.IsKeyPressed(Key.Q) || Input.IsKeyPressed(Key.C)) move -= Vector3.Up;
+		if (!IsTextInputFocused())
+		{
+			Vector3 fwd = -_camera.GlobalTransform.Basis.Z.Normalized();
+			Vector3 right = _camera.GlobalTransform.Basis.X.Normalized();
+			if (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up)) move += fwd;
+			if (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down)) move -= fwd;
+			if (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right)) move += right;
+			if (Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left)) move -= right;
+			if (Input.IsKeyPressed(Key.E) || Input.IsKeyPressed(Key.Space)) move += Vector3.Up;
+			if (Input.IsKeyPressed(Key.Q) || Input.IsKeyPressed(Key.C)) move -= Vector3.Up;
+		}
 
 		if (move.LengthSquared() > 0.001f)
 		{
@@ -832,6 +1012,14 @@ public partial class GalaxyViewController : Node3D
 				_streamStatusLabel.Text = _starManager.IsActive
 					? $"{_starManager.ActiveStarCount:N0} \u2605  \u00b7  {_starManager.ActiveStellarMassSolar:N0} M_\u2609  \u00b7  R={_starManager.CurrentRenderRadiusPc:F1} pc"
 					: "Fly inside galaxy";
+			}
+
+			if (_starSearchPanel != null && _starSearchPanel.Visible)
+			{
+				_searchRefreshAccum += dt;
+				bool forceRefresh = _searchRefreshAccum >= 0.35f;
+				if (forceRefresh) _searchRefreshAccum = 0.0f;
+				_starSearchPanel.SyncWithStarManager(_starManager, _camera, force: forceRefresh);
 			}
 		}
 	}
@@ -1001,6 +1189,16 @@ public partial class GalaxyViewController : Node3D
 	{
 		if (@event is InputEventKey keyEvent && keyEvent.Pressed && !keyEvent.Echo)
 		{
+			if (IsTextInputFocused())
+				return;
+
+			if (keyEvent.Keycode == Key.Slash ||
+				(keyEvent.Keycode == Key.F && (keyEvent.CtrlPressed || keyEvent.MetaPressed)))
+			{
+				OpenStarSearchPanel(focusInput: true);
+				GetViewport()?.SetInputAsHandled();
+				return;
+			}
 			if (keyEvent.Keycode == Key.H)
 			{
 				if (_sidebar != null)
@@ -1013,6 +1211,7 @@ public partial class GalaxyViewController : Node3D
 					{
 						if (_galaxyPanel != null && _galaxyPanel.Visible) MinimizeGalaxyHud();
 						if (_objectPanel != null && _objectPanel.Visible) MinimizeObjectPanel();
+						if (_starSearchPanel != null && _starSearchPanel.Visible) MinimizeSearchPanel();
 					}
 				}
 				GetViewport()?.SetInputAsHandled();

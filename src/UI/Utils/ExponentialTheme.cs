@@ -1,5 +1,6 @@
 using System;
 using Godot;
+using StellarEvolution.GalaxyView;
 
 namespace StellarEvolution.UI.Utils;
 
@@ -26,10 +27,74 @@ public static class ExponentialTheme
 
     public static readonly Color ButtonHoverBackground = new(0.25f, 0.28f, 0.35f, 0.45f);
     public static readonly Color ButtonPressedBackground = new(0.35f, 0.38f, 0.46f, 0.60f);
+    public static readonly Color FilterChipActiveBackground = new(0.24f, 0.34f, 0.50f, 0.72f);
+    public static readonly Color FilterChipActiveBorder = new(0.54f, 0.72f, 0.98f, 0.95f);
 
     public static readonly Color ReticleHover = new(1.0f, 1.0f, 1.0f, 0.90f);
     public static readonly Color ReticleSelected = new(1.0f, 0.90f, 0.20f, 0.96f);
     public static readonly Color HoverTagBackground = new(0.055f, 0.059f, 0.075f, 0.88f);
+
+    // Diagram & composition tokens
+    public static readonly Color DiagramGrid = new(0.24f, 0.27f, 0.34f, 0.42f);
+    public static readonly Color DiagramAxis = new(0.46f, 0.50f, 0.60f, 0.85f);
+    public static readonly Color DiagramZams = new(0.62f, 0.78f, 1.00f, 0.65f);
+    public static readonly Color DiagramTrack = new(1.00f, 0.88f, 0.48f, 0.92f);
+    public static readonly Color DiagramFutureTrack = new(0.62f, 0.88f, 1.00f, 0.68f);
+    public static readonly Color DiagramSnMarker = new(1.00f, 0.44f, 0.34f, 0.92f);
+    public static readonly Color DiagramRegionFill = new(0.55f, 0.64f, 0.82f, 0.09f);
+    public static readonly Color DiagramSunRef = new(1.00f, 0.92f, 0.58f, 0.65f);
+    public static readonly Color DiagramHorizon = new(0.01f, 0.01f, 0.015f, 1.0f);
+    public static readonly Color DiagramErgosphere = new(0.42f, 0.56f, 0.92f, 0.48f);
+    public static readonly Color DiagramPhotonRing = new(1.00f, 0.92f, 0.72f, 0.92f);
+    public static readonly Color DiagramIsco = new(0.98f, 0.56f, 0.22f, 0.86f);
+    public static readonly Color DiagramShadow = new(0.70f, 0.74f, 0.84f, 0.55f);
+
+    public static readonly Color CompHydrogen = new(0.36f, 0.64f, 0.98f, 1.0f);
+    public static readonly Color CompHelium = new(0.98f, 0.76f, 0.30f, 1.0f);
+    public static readonly Color CompCarbonOxygen = new(0.90f, 0.44f, 0.32f, 1.0f);
+    public static readonly Color CompNeonMagnesium = new(0.64f, 0.48f, 0.94f, 1.0f);
+    public static readonly Color CompMetals = new(0.36f, 0.82f, 0.70f, 1.0f);
+    public static readonly Color CompNeutrons = new(0.54f, 0.82f, 1.00f, 1.0f);
+    public static readonly Color CompCrust = new(0.72f, 0.76f, 0.84f, 1.0f);
+
+    // Evolutionary stage colors for H-R diagram curves and lifetime timeline
+    public static readonly Color StagePreMs = new(0.96f, 0.56f, 0.26f, 1.0f);
+    public static readonly Color StageMainSequence = new(0.42f, 0.76f, 1.00f, 1.0f);
+    public static readonly Color StageSubgiant = new(0.96f, 0.86f, 0.38f, 1.0f);
+    public static readonly Color StageRedGiant = new(0.96f, 0.42f, 0.32f, 1.0f);
+    public static readonly Color StageCoreHeBurning = new(0.34f, 0.88f, 0.66f, 1.0f);
+    public static readonly Color StageAgb = new(0.84f, 0.44f, 0.92f, 1.0f);
+    public static readonly Color StagePostAgb = new(0.32f, 0.90f, 0.96f, 1.0f);
+    public static readonly Color StageWhiteDwarf = new(0.80f, 0.86f, 0.96f, 1.0f);
+    public static readonly Color StageSupergiant = new(1.00f, 0.36f, 0.44f, 1.0f);
+    public static readonly Color StageBrownDwarf = new(0.68f, 0.42f, 0.34f, 1.0f);
+
+    public static Color GetCompositionColor(CompositionComponent component) => component switch
+    {
+        CompositionComponent.Hydrogen => CompHydrogen,
+        CompositionComponent.Helium => CompHelium,
+        CompositionComponent.CarbonOxygen => CompCarbonOxygen,
+        CompositionComponent.NeonMagnesium => CompNeonMagnesium,
+        CompositionComponent.Metals => CompMetals,
+        CompositionComponent.Neutrons => CompNeutrons,
+        CompositionComponent.IronCrust => CompCrust,
+        _ => TextSecondary
+    };
+
+    public static Color GetStageColor(HrEvolutionStage stage) => stage switch
+    {
+        HrEvolutionStage.PreMs => StagePreMs,
+        HrEvolutionStage.MainSequence => StageMainSequence,
+        HrEvolutionStage.Subgiant => StageSubgiant,
+        HrEvolutionStage.RedGiant => StageRedGiant,
+        HrEvolutionStage.CoreHeBurning => StageCoreHeBurning,
+        HrEvolutionStage.Agb => StageAgb,
+        HrEvolutionStage.PostAgb => StagePostAgb,
+        HrEvolutionStage.WhiteDwarf => StageWhiteDwarf,
+        HrEvolutionStage.Supergiant => StageSupergiant,
+        HrEvolutionStage.BrownDwarfCooling => StageBrownDwarf,
+        _ => TextSecondary
+    };
 
     // ------------------------------------------------------------
     // Typography sizes
@@ -73,6 +138,8 @@ public static class ExponentialTheme
     public const float SidebarMinTabWidth = 136.0f;
 
     public const float DefaultPanelWidth = 384.0f;
+    public const float StarPanelWidth = 520.0f;
+    public const float SearchPanelWidth = 436.0f;
     public const float DefaultPanelMargin = 20.0f;
     public const float SettleOffsetY = 8.0f;
 
@@ -364,5 +431,116 @@ public static class ExponentialTheme
         btn.Pressed += onPressed;
 
         return btn;
+    }
+
+    public static LineEdit CreateLineEdit(string placeholder)
+    {
+        var edit = new LineEdit
+        {
+            PlaceholderText = placeholder,
+            ClearButtonEnabled = false,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0.0f, CloseButtonSize)
+        };
+
+        var normal = CreateSidebarTabStyleBox(InsetBackground, InsetBorder);
+        normal.ContentMarginLeft = 8;
+        normal.ContentMarginRight = 8;
+        normal.ContentMarginTop = 4;
+        normal.ContentMarginBottom = 4;
+
+        var focus = CreateSidebarTabStyleBox(InsetBackground, PanelBorder);
+        focus.ContentMarginLeft = 8;
+        focus.ContentMarginRight = 8;
+        focus.ContentMarginTop = 4;
+        focus.ContentMarginBottom = 4;
+
+        edit.AddThemeFontOverride("font", RegularFont);
+        edit.AddThemeFontSizeOverride("font_size", FontSizeBody);
+        edit.AddThemeColorOverride("font_color", TextPrimary);
+        edit.AddThemeColorOverride("font_placeholder_color", TextMuted);
+        edit.AddThemeColorOverride("caret_color", TextPrimary);
+        edit.AddThemeColorOverride("selection_color", FilterChipActiveBackground);
+        edit.AddThemeStyleboxOverride("normal", normal);
+        edit.AddThemeStyleboxOverride("focus", focus);
+
+        return edit;
+    }
+
+    public static OptionButton CreateOptionButton()
+    {
+        var opt = new OptionButton
+        {
+            FocusMode = Control.FocusModeEnum.None,
+            MouseDefaultCursorShape = Control.CursorShape.PointingHand
+        };
+
+        var normal = CreateSidebarTabStyleBox(InsetBackground, InsetBorder);
+        normal.ContentMarginLeft = 7;
+        normal.ContentMarginRight = 7;
+        normal.ContentMarginTop = 3;
+        normal.ContentMarginBottom = 3;
+
+        var hover = CreateSidebarTabStyleBox(ButtonHoverBackground, PanelBorder);
+        hover.ContentMarginLeft = 7;
+        hover.ContentMarginRight = 7;
+        hover.ContentMarginTop = 3;
+        hover.ContentMarginBottom = 3;
+
+        opt.AddThemeFontOverride("font", RegularFont);
+        opt.AddThemeFontSizeOverride("font_size", FontSizeCaption);
+        opt.AddThemeColorOverride("font_color", TextPrimary);
+        opt.AddThemeColorOverride("font_hover_color", TextPrimary);
+        opt.AddThemeColorOverride("font_pressed_color", TextPrimary);
+        opt.AddThemeStyleboxOverride("normal", normal);
+        opt.AddThemeStyleboxOverride("focus", new StyleBoxEmpty());
+        opt.AddThemeStyleboxOverride("hover", hover);
+        opt.AddThemeStyleboxOverride("pressed", hover);
+
+        return opt;
+    }
+
+    public static Button CreateFilterChipButton(string text, Action onPressed)
+    {
+        var btn = new Button
+        {
+            Text = text,
+            FocusMode = Control.FocusModeEnum.None,
+            MouseDefaultCursorShape = Control.CursorShape.PointingHand,
+            CustomMinimumSize = new Vector2(0.0f, 22.0f)
+        };
+        btn.AddThemeFontOverride("font", RegularFont);
+        btn.AddThemeFontSizeOverride("font_size", FontSizeCaption);
+        btn.AddThemeStyleboxOverride("focus", new StyleBoxEmpty());
+        ApplyFilterChipStyle(btn, active: false);
+        btn.Pressed += onPressed;
+        return btn;
+    }
+
+    public static void ApplyFilterChipStyle(Button btn, bool active)
+    {
+        Color bg = active ? FilterChipActiveBackground : InsetBackground;
+        Color border = active ? FilterChipActiveBorder : InsetBorder;
+        Color hoverBg = active ? FilterChipActiveBackground : ButtonHoverBackground;
+        Color fg = active ? TextPrimary : TextSecondary;
+
+        var normal = CreateSidebarTabStyleBox(bg, border);
+        normal.ContentMarginLeft = 7;
+        normal.ContentMarginRight = 7;
+        normal.ContentMarginTop = 2;
+        normal.ContentMarginBottom = 2;
+
+        var hover = CreateSidebarTabStyleBox(hoverBg, active ? FilterChipActiveBorder : PanelBorder);
+        hover.ContentMarginLeft = 7;
+        hover.ContentMarginRight = 7;
+        hover.ContentMarginTop = 2;
+        hover.ContentMarginBottom = 2;
+
+        btn.AddThemeStyleboxOverride("normal", normal);
+        btn.AddThemeStyleboxOverride("hover", hover);
+        btn.AddThemeStyleboxOverride("pressed", hover);
+        btn.AddThemeColorOverride("font_color", fg);
+        btn.AddThemeColorOverride("font_hover_color", TextPrimary);
+        btn.AddThemeColorOverride("font_pressed_color", TextPrimary);
     }
 }

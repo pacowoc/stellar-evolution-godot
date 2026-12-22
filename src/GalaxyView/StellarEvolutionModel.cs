@@ -23,6 +23,30 @@ public enum StellarEvolutionState
     BlackHole
 }
 
+public enum CompositionComponent
+{
+    Hydrogen,
+    Helium,
+    CarbonOxygen,
+    NeonMagnesium,
+    Metals,
+    Neutrons,
+    IronCrust
+}
+
+public readonly record struct CompositionSlice(
+    CompositionComponent Component,
+    string Symbol,
+    double Fraction
+);
+
+public readonly record struct StarInteriorSummary(
+    CompositionSlice[] Composition,
+    string CoreLabel,
+    string EnvelopeLabel,
+    double CoreHydrogenFraction
+);
+
 /// <summary>
 /// Complete physical &amp; observational state of an evolved star inside a galaxy.
 /// </summary>
@@ -678,33 +702,87 @@ public static class StellarEvolutionModel
         return $"{letter}{(int)Math.Round(sub)}{lumClass}";
     }
 
+    // Harre & Heller (2021) / Pecaut & Mamajek (2013) sRGB chromaticity stops aligned to ClassifySpectrum Teff boundaries
+    private static readonly (double Teff, float R, float G, float B)[] SpectralColorStops =
+    [
+        (2200.0,  1.00f, 0.28f, 0.12f), // M9 — deep crimson-red
+        (3000.0,  1.00f, 0.42f, 0.18f), // M5 — vivid red-orange
+        (3700.0,  1.00f, 0.60f, 0.26f), // M0/K9 — warm orange-red
+        (4500.0,  1.00f, 0.74f, 0.40f), // K4 — rich amber-orange
+        (5200.0,  1.00f, 0.85f, 0.56f), // K0/G9 — warm golden-yellow
+        (5778.0,  1.00f, 0.92f, 0.74f), // G2 Sun — solar yellow-white
+        (6000.0,  1.00f, 0.95f, 0.82f), // F9/G0 — warm ivory
+        (6800.0,  0.99f, 0.97f, 0.92f), // F4 — pale yellow-white
+        (7500.0,  0.95f, 0.97f, 1.00f), // A9/F0 — crisp white
+        (9500.0,  0.80f, 0.88f, 1.00f), // A0 — icy blue-white
+        (15000.0, 0.66f, 0.79f, 1.00f), // B5 — bright blue-white
+        (25000.0, 0.58f, 0.74f, 1.00f), // B1 — vivid blue
+        (35000.0, 0.52f, 0.69f, 1.00f), // O6 — sapphire blue
+        (48000.0, 0.46f, 0.64f, 1.00f)  // O2 — deep electric blue
+    ];
+
+    // Burrows et al. (2001) L / T / Y brown dwarf sRGB chromaticity stops
+    private static readonly (double Teff, float R, float G, float B)[] BrownDwarfColorStops =
+    [
+        (450.0,  0.44f, 0.14f, 0.34f), // Y dwarf — deep muted magenta-plum
+        (950.0,  0.68f, 0.16f, 0.32f), // T dwarf — ruby-magenta
+        (1600.0, 0.88f, 0.22f, 0.14f), // L dwarf — deep crimson
+        (2300.0, 0.98f, 0.32f, 0.15f)  // L/M boundary — red-orange
+    ];
+
+    private static Color SampleColorStops((double Teff, float R, float G, float B)[] stops, double teff)
+    {
+        if (teff <= stops[0].Teff)
+            return new Color(stops[0].R, stops[0].G, stops[0].B, 1.0f);
+        int last = stops.Length - 1;
+        if (teff >= stops[last].Teff)
+            return new Color(stops[last].R, stops[last].G, stops[last].B, 1.0f);
+
+        for (int i = 0; i < last; i++)
+        {
+            var lo = stops[i];
+            var hi = stops[i + 1];
+            if (teff <= hi.Teff)
+            {
+                float t = (float)Math.Clamp((teff - lo.Teff) / Math.Max(hi.Teff - lo.Teff, 1e-6), 0.0, 1.0);
+                return new Color(
+                    lo.R + (hi.R - lo.R) * t,
+                    lo.G + (hi.G - lo.G) * t,
+                    lo.B + (hi.B - lo.B) * t,
+                    1.0f
+                );
+            }
+        }
+        return new Color(stops[last].R, stops[last].G, stops[last].B, 1.0f);
+    }
+
+    /// <summary>
+    /// Exact IEC 61966-2-1 sRGB-to-linear transfer function for a single channel in [0, 1].
+    /// </summary>
+    public static float SrgbChannelToLinear(float c)
+    {
+        float clamped = Math.Clamp(c, 0.0f, 1.0f);
+        return clamped <= 0.04045f
+            ? clamped / 12.92f
+            : MathF.Pow((clamped + 0.055f) / 1.055f, 2.4f);
+    }
+
+    /// <summary>
+    /// Converts an sRGB <see cref="Color"/> to linear RGB for physically accurate 3D shader/MultiMesh rendering.
+    /// </summary>
+    public static Color SrgbToLinear(Color c) =>
+        new(SrgbChannelToLinear(c.R), SrgbChannelToLinear(c.G), SrgbChannelToLinear(c.B), c.A);
+
     private static Color ComputeStarColor(double teff, StellarEvolutionState state)
     {
         if (state == StellarEvolutionState.BlackHole)
-            return new Color(1.0f, 0.62f, 0.28f, 1.0f);
+            return new Color(1.00f, 0.56f, 0.20f, 1.0f);
         if (state == StellarEvolutionState.NeutronStar)
-            return new Color(0.66f, 0.85f, 1.0f, 1.0f);
+            return new Color(0.48f, 0.82f, 1.00f, 1.0f);
         if (state == StellarEvolutionState.BrownDwarf)
-            return new Color(0.72f, 0.24f, 0.14f, 1.0f);
+            return SampleColorStops(BrownDwarfColorStops, teff);
 
-        double temp = Math.Clamp(teff, 1800.0, 40000.0) / 100.0;
-        double r, g, b;
-        if (temp <= 66.0)
-        {
-            r = 1.0;
-            g = Math.Clamp((99.4708025861 * Math.Log(temp) - 161.1195681661) / 255.0, 0.0, 1.0);
-            b = temp <= 19.0
-                ? 0.0
-                : Math.Clamp((138.5177312231 * Math.Log(temp - 10.0) - 305.0447927307) / 255.0, 0.0, 1.0);
-        }
-        else
-        {
-            r = Math.Clamp((329.698727446 * Math.Pow(temp - 60.0, -0.1332047592)) / 255.0, 0.0, 1.0);
-            g = Math.Clamp((288.1221695283 * Math.Pow(temp - 60.0, -0.0755148492)) / 255.0, 0.0, 1.0);
-            b = 1.0;
-        }
-
-        return new Color((float)r, (float)g, (float)b, 1.0f);
+        return SampleColorStops(SpectralColorStops, Math.Clamp(teff, 2200.0, 48000.0));
     }
 
     public static string GetStateDisplayName(StellarEvolutionState state) => state switch
@@ -735,6 +813,232 @@ public static class StellarEvolutionModel
         if (periodDays < 2.0)
             return $"{periodDays * 24.0:F2} hr";
         return $"{periodDays:F2} d";
+    }
+
+    /// <summary>
+    /// Computes bulk elemental composition (Planck 2020 Y_p = 0.247, Peimbert et al. 2007 ΔY/ΔZ = 2.0)
+    /// and schematic core/envelope structure for the star's current evolutionary phase.
+    /// </summary>
+    public static StarInteriorSummary ComputeCompositionAndInterior(StarStats star)
+    {
+        double z = Math.Clamp(SolarMetallicityZ * Math.Pow(10.0, star.MetallicityFeH), 1e-4, 0.06);
+        double y = Math.Clamp(0.247 + 2.0 * z, 0.247, 0.38);
+        double x = Math.Max(1.0 - y - z, 0.55);
+        double norm = x + y + z;
+        x /= norm;
+        y /= norm;
+        z /= norm;
+
+        switch (star.State)
+        {
+            case StellarEvolutionState.BlackHole:
+                return new StarInteriorSummary([], "Kerr Singularity", "Event Horizon", 0.0);
+
+            case StellarEvolutionState.NeutronStar:
+                return new StarInteriorSummary(
+                    [
+                        new(CompositionComponent.Neutrons, "n", 0.91),
+                        new(CompositionComponent.Hydrogen, "p/e\u207b", 0.06),
+                        new(CompositionComponent.IronCrust, "Fe", 0.03)
+                    ],
+                    "Degenerate n-Core",
+                    "Fe Lattice Crust",
+                    0.0
+                );
+
+            case StellarEvolutionState.WhiteDwarf:
+                if (star.CurrentMassSolar < 0.48)
+                {
+                    return new StarInteriorSummary(
+                        [
+                            new(CompositionComponent.Helium, "He", 0.97),
+                            new(CompositionComponent.Hydrogen, "H", 0.02),
+                            new(CompositionComponent.Metals, "Z", 0.01)
+                        ],
+                        "He Degenerate Core",
+                        "Thin H/He Envelope",
+                        0.0
+                    );
+                }
+                if (star.CurrentMassSolar > 1.05)
+                {
+                    return new StarInteriorSummary(
+                        [
+                            new(CompositionComponent.NeonMagnesium, "O/Ne/Mg", 0.86),
+                            new(CompositionComponent.CarbonOxygen, "C/O", 0.12),
+                            new(CompositionComponent.Helium, "He", 0.02)
+                        ],
+                        "O/Ne Degenerate Core",
+                        "Thin He/H Layer",
+                        0.0
+                    );
+                }
+                return new StarInteriorSummary(
+                    [
+                        new(CompositionComponent.CarbonOxygen, "C/O", 0.96),
+                        new(CompositionComponent.Helium, "He", 0.03),
+                        new(CompositionComponent.Hydrogen, "H", 0.01)
+                    ],
+                    "C/O Degenerate Core",
+                    "Thin He/H Layer",
+                    0.0
+                );
+
+            case StellarEvolutionState.BrownDwarf:
+                return new StarInteriorSummary(
+                    [
+                        new(CompositionComponent.Hydrogen, "H", x),
+                        new(CompositionComponent.Helium, "He", y),
+                        new(CompositionComponent.Metals, "Z", z)
+                    ],
+                    "Convective Core (No H-Fus)",
+                    "Molecular Envelope",
+                    x
+                );
+
+            case StellarEvolutionState.Protostar:
+                return new StarInteriorSummary(
+                    [
+                        new(CompositionComponent.Hydrogen, "H", x),
+                        new(CompositionComponent.Helium, "He", y),
+                        new(CompositionComponent.Metals, "Z", z)
+                    ],
+                    "Contracting Core",
+                    "Fully Convective",
+                    x
+                );
+
+            case StellarEvolutionState.MainSequence:
+            {
+                double tau = Math.Clamp(star.AgeGyr / Math.Max(star.MsLifetimeGyr, 1e-5), 0.0, 1.0);
+                double coreH = x * (1.0 - 0.92 * Math.Pow(tau, 1.3));
+                double burned = Math.Clamp((x - coreH) * 0.22, 0.0, x * 0.28);
+                double xb = x - burned;
+                double yb = y + burned;
+                string coreLbl = star.InitialMassSolar < 0.35
+                    ? "Fully Convective"
+                    : (star.InitialMassSolar > 1.3 ? "Convective Core (CNO)" : "Radiative Core (pp)");
+                string envLbl = star.InitialMassSolar > 1.3 ? "Radiative Envelope" : "Convective Envelope";
+                return new StarInteriorSummary(
+                    [
+                        new(CompositionComponent.Hydrogen, "H", xb),
+                        new(CompositionComponent.Helium, "He", yb),
+                        new(CompositionComponent.Metals, "Z", z)
+                    ],
+                    coreLbl,
+                    envLbl,
+                    coreH
+                );
+            }
+
+            case StellarEvolutionState.Subgiant:
+            case StellarEvolutionState.RedGiant:
+                return new StarInteriorSummary(
+                    [
+                        new(CompositionComponent.Hydrogen, "H", Math.Max(x - 0.16, 0.35)),
+                        new(CompositionComponent.Helium, "He", y + 0.16),
+                        new(CompositionComponent.Metals, "Z", z)
+                    ],
+                    "Inert He Core + H Shell",
+                    "Deep Convective Env.",
+                    0.0
+                );
+
+            case StellarEvolutionState.CoreHeliumBurning:
+                return new StarInteriorSummary(
+                    [
+                        new(CompositionComponent.Hydrogen, "H", Math.Max(x - 0.22, 0.30)),
+                        new(CompositionComponent.Helium, "He", y + 0.14),
+                        new(CompositionComponent.CarbonOxygen, "C/O", 0.08),
+                        new(CompositionComponent.Metals, "Z", z)
+                    ],
+                    "He-Burning -> C/O Core",
+                    "Convective Envelope",
+                    0.0
+                );
+
+            case StellarEvolutionState.AsymptoticGiant:
+                return new StarInteriorSummary(
+                    [
+                        new(CompositionComponent.Hydrogen, "H", Math.Max(x - 0.30, 0.22)),
+                        new(CompositionComponent.Helium, "He", y + 0.09),
+                        new(CompositionComponent.CarbonOxygen, "C/O", 0.21),
+                        new(CompositionComponent.Metals, "Z", z)
+                    ],
+                    "C/O Core + He/H Shells",
+                    "Pulsating Envelope",
+                    0.0
+                );
+
+            default: // Supergiant (onion-shell massive star)
+                return new StarInteriorSummary(
+                    [
+                        new(CompositionComponent.Hydrogen, "H", Math.Max(x - 0.32, 0.25)),
+                        new(CompositionComponent.Helium, "He", y + 0.14),
+                        new(CompositionComponent.CarbonOxygen, "C/O", 0.13),
+                        new(CompositionComponent.NeonMagnesium, "Ne/Si", 0.05),
+                        new(CompositionComponent.Metals, "Z", z)
+                    ],
+                    "Multi-Shell Onion Core",
+                    "Extended Supergiant Env.",
+                    0.0
+                );
+        }
+    }
+
+    public static double ComputeEscapeVelocityKmS(double massSolar, double radiusSolar, StellarEvolutionState state)
+    {
+        if (state == StellarEvolutionState.BlackHole)
+            return C_Cgs / 1e5;
+        if (massSolar <= 0.0 || radiusSolar <= 0.0)
+            return 0.0;
+        double mG = massSolar * SolarMassG;
+        double rCm = radiusSolar * SolarRadiusCm;
+        return Math.Sqrt(2.0 * G_Cgs * mG / rCm) / 1e5;
+    }
+
+    public static double ComputeMeanDensityGCm3(double massSolar, double radiusSolar)
+    {
+        if (massSolar <= 0.0 || radiusSolar <= 0.0)
+            return 0.0;
+        double mG = massSolar * SolarMassG;
+        double rCm = radiusSolar * SolarRadiusCm;
+        double volCm3 = (4.0 / 3.0) * Math.PI * rCm * rCm * rCm;
+        return mG / Math.Max(volCm3, 1e-30);
+    }
+
+    /// <summary>
+    /// Kopparapu et al. (2013) ApJ 765, 131 Eqs. (2)–(3) conservative habitable zone
+    /// (Runaway Greenhouse inner edge to Maximum Greenhouse outer edge).
+    /// Returns <c>null</c> for compact remnants and ultra-faint brown dwarfs.
+    /// </summary>
+    public static (double InnerAu, double OuterAu)? ComputeHabitableZoneAu(StarStats star)
+    {
+        if (star.State is StellarEvolutionState.BlackHole or StellarEvolutionState.NeutronStar or
+            StellarEvolutionState.WhiteDwarf or StellarEvolutionState.BrownDwarf)
+        {
+            return null;
+        }
+        if (star.LuminositySolar <= 1e-5 || star.EffectiveTempK < 1800.0)
+            return null;
+
+        double tStar = Math.Clamp(star.EffectiveTempK - 5780.0, -3180.0, 1420.0);
+        double sIn = 1.107 + 1.332e-4 * tStar + 1.580e-8 * tStar * tStar - 8.308e-12 * tStar * tStar * tStar - 1.931e-15 * tStar * tStar * tStar * tStar;
+        double sOut = 0.356 + 6.171e-5 * tStar + 1.698e-9 * tStar * tStar - 3.198e-12 * tStar * tStar * tStar - 5.575e-16 * tStar * tStar * tStar * tStar;
+        double dIn = Math.Sqrt(star.LuminositySolar / Math.Max(sIn, 0.05));
+        double dOut = Math.Sqrt(star.LuminositySolar / Math.Max(sOut, 0.05));
+        return (dIn, dOut);
+    }
+
+    /// <summary>
+    /// Exact Bardeen, Press &amp; Teukolsky (1972) Eq. (2.21) prograde ISCO radius in units of <c>r_g</c>.
+    /// </summary>
+    public static double ComputeProgradeIscoRg(double spinAStar)
+    {
+        double a = Math.Clamp(spinAStar, 0.0, 0.998);
+        double z1 = 1.0 + Math.Cbrt(1.0 - a * a) * (Math.Cbrt(1.0 + a) + Math.Cbrt(1.0 - a));
+        double z2 = Math.Sqrt(3.0 * a * a + z1 * z1);
+        return 3.0 + z2 - Math.Sqrt(Math.Max(0.0, (3.0 - z1) * (3.0 + z1 + 2.0 * z2)));
     }
 
     private static double Lerp(double a, double b, double t) => a + (b - a) * t;

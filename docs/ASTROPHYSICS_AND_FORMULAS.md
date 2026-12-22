@@ -257,10 +257,16 @@ Low-metallicity stars experience reduced opacity and are hotter/brighter and sli
     $$R_{\text{WD}} = \max\!\left(1.4\times 10^{-5},\ 0.0115\sqrt{\left(\frac{M_{\text{Ch}}}{M_{\text{WD}}}\right)^{2/3} - \left(\frac{M_{\text{WD}}}{M_{\text{Ch}}}\right)^{2/3}}\right) R_\odot$$
 - **Neutron Star ($8 \le M_0 / M_\odot < 20$)**: **Fryer et al. (2012)** delayed core-collapse mass $M_{\text{NS}} \in [1.25, 2.05]\,M_\odot$, $R_{\text{NS}} = 11\text{ km}$, **Yakovlev & Pethick (2004)** thermal cooling.
 - **Black Hole ($M_0 \ge 20\,M_\odot$)**: **Fryer et al. (2012)** metallicity-dependent fallback/direct-collapse mass (retaining more mass at low $Z$), Schwarzschild radius $R_s = 2GM/c^2$.
-- **Observables**: Stefan–Boltzmann $T_{\text{eff}} = 5778\,(L / R^2)^{1/4}\ \text{K}$, $\log g = \log_{10}(M / R^2) + 4.4377$, **Pecaut & Mamajek (2013)**-calibrated bolometric correction $BC_V$ → $M_V$, and Morgan–Keenan spectral classification.
+- **Observables**: Stefan–Boltzmann $T_{\text{eff}} = 5778\,(L / R^2)^{1/4}\ \text{K}$, $\log g = \log_{10}(M / R^2) + 4.4377$, **Pecaut & Mamajek (2013)**-calibrated bolometric correction $BC_V$ → $M_V$, Morgan–Keenan spectral classification, and **Harre & Heller (2021)** (*Astronomy & Computing* 35, 100456) spectral chromaticity lookup (with **Burrows et al. 2001** L/T/Y brown dwarf stops). `StarStats.Color` remains in sRGB for 2D UI (`StarDiagramsControl`), while 3D `MultiMesh` instance colors are converted via the exact **IEC 61966-2-1** sRGB→linear transfer function. Visual brightness in `galaxy_star.gdshader` uses the real **Pogson (1856)** apparent visual magnitude $m_V = M_V + 5\log_{10}(d_{\text{pc}} / 10)$ passed via `INSTANCE_CUSTOM.g`, mapped to HDR radiance through a **Stevens (1957)** power-law perceptual response $I(m_V) = 10^{-0.4\,\gamma\,(m_V - M_{V,\odot})}$ ($\gamma = 0.34$, $M_{V,\odot} = 4.83$) with radiance-gated core white-shift so faint dwarfs remain dim pure-hue pinpoints and bright giants/supergiants blaze with colored bloom.
 - **Rotation & Angular Momentum**:
   - Every non-BH object has an isotropic 3D spin axis, moment-of-inertia factor $k^2$, period $P$, equatorial speed $v_{\text{rot}} \le 0.85\sqrt{GM/R}$, angular momentum $J = k^2 M R^2 \Omega$ (CGS $\text{g cm}^2\text{ s}^{-1}$), and dimensionless spin $a_* = cJ / (GM^2)$.
   - Regimes: pre-MS disk locking (**Bouvier et al. 2014**), brown dwarfs (**Zapatero Osorio et al. 2006**), MS magnetic braking below the **Kraft (1967)** break (**Skumanich 1972**; **Barnes 2007**; calibrated to $P_\odot \approx 25.4\text{ d}$), fast radiative MS stars (**Royer et al. 2007**), giants (**Mosser et al. 2012**), white dwarfs (**Hermes et al. 2017**; $k^2 = 0.19$), neutron stars/pulsars with magnetic dipole spindown $P(t) = \sqrt{P_0^2 + 2\alpha B^2 t}$ (**Lattimer & Schutz 2005** $k^2 = 0.38$; **Faucher-Giguère & Kaspi 2006**), and stellar BHs with exact Kerr $J = a_* G M^2 / c$ (**Fuller & Ma 2019**).
+- **Bulk Composition ($X/Y/Z$), Density, Escape Velocity & Habitable Zone**:
+  - Primordial helium $Y_p = 0.247$ (**Planck Collaboration 2020**) with galactic enrichment $\Delta Y / \Delta Z = 2.0$ (**Peimbert et al. 2007**), $X + Y + Z = 1$; state-dependent interior cutaways for MS, RGB/HB/AGB, supergiants, WDs, NSs, and Kerr BHs.
+  - Mean density $\bar{\rho} = M / (\frac{4}{3}\pi R^3)$, escape velocity $v_{\text{esc}} = \sqrt{2GM/R}$ ($c$ for BHs), and conservative habitable zone (**Kopparapu et al. 2013**, *ApJ* 765, 131 Eqs. 2–3) rendered alongside the live H-R diagram (`StarDiagramsControl.cs`).
+- **Full Past-and-Future H-R Evolutionary Tracks** ([`HrEvolutionTracks.cs`](../src/GalaxyView/HrEvolutionTracks.cs)):
+  - Graphs each star's complete trajectory from Pre-MS through MS, Subgiant, RGB, CHeB/Blue Loop, AGB, and either Post-AGB CSPN → White Dwarf cooling ($M_0 < 8\,M_\odot$) or BSG/YSG/RSG/Wolf–Rayet → Core-Collapse SN ($M_0 \ge 8\,M_\odot$), split cleanly at the current state into **solid past** and **dashed future** curves.
+  - Interpolates aligned Equivalent Evolutionary Point (EEP) grids in $\log_{10} M_0$ via Catmull–Rom splines from **MIST v1.2** (**Choi et al. 2016**, *ApJ* 823, 102; **Dotter 2016**, *ApJS* 222, 8), **Miller Bertolami (2016)** (post-AGB/CSPN & WD), **Laughlin, Bodenheimer & Adams (1997)** (very low-mass blue dwarfs), and **Burrows et al. (2001)** (brown dwarf cooling), shifted for metallicity using **Pols et al. (1998)**.
 
 ### 7.4 Real Physical Nebulae & Local ISM Density Weighting
 
@@ -327,9 +333,11 @@ Low-metallicity stars experience reduced opacity and are hotter/brighter and sli
 | **Burrows et al. (2001)**, *Rev. Mod. Phys.* 73, 719 | Brown dwarf cooling tracks | `StellarEvolutionModel.cs` |
 | **Cardelli, Clayton & Mathis (1989)**, *ApJ* 345, 245 | Wavelength-dependent dust extinction ($R_V=3.1$) | `GalaxyVolumeGenerator.cs` |
 | **Chiappini et al. (1997)**, *ApJ* 477, 765 | Two-infall galactic chemical evolution | `GalacticIsmModel.cs` |
+| **Choi et al. (2016)**, *ApJ* 823, 102 | MIST v1.2 stellar evolution EEP tracks | `HrEvolutionTracks.cs` |
 | **Cioffi et al. (1988)**, *ApJ* 334, 252 | Radiative supernova remnant expansion | `GalacticIsmModel.cs` |
 | **Cummings et al. (2018)**, *ApJ* 866, 21 | Piecewise-linear white dwarf IFMR | `StellarEvolutionModel.cs` |
 | **de Jong (1996)**, *A&A* 313, 377 | Radial color gradients in spiral disks | `GalaxyVolumeGenerator.cs` |
+| **Dotter (2016)**, *ApJS* 222, 8 | Equivalent Evolutionary Point (EEP) track framework | `HrEvolutionTracks.cs` |
 | **Draine (2003)**, *ARA&A* 41, 241 | Interstellar dust grains & reflection nebulae | `GalacticIsmModel.cs` |
 | **Draine & Li (2007)**, *ApJ* 657, 810 | Dust temperature scaling with ISRF $U$ | `GalacticIsmModel.cs` |
 | **Dressler (1980)**, *ApJ* 236, 351 | Morphology–density relation | `Galaxy.cs` |
@@ -347,6 +355,7 @@ Low-metallicity stars experience reduced opacity and are hotter/brighter and sli
 | **Gallazzi et al. (2005)**, *MNRAS* 362, 41 | Stellar mass–metallicity relation | `Galaxy.cs` |
 | **Gilmore & Reid (1983)**, *MNRAS* 202, 1025 | Thin/thick disk decomposition | `GalaxyVolumeGenerator.cs` |
 | **González Delgado et al. (2015)**, *A&A* 581, A103 | Inside-out disk age & metallicity gradients | `GalaxyVolumeGenerator.cs` |
+| **Harre & Heller (2021)**, *A&C* 35, 100456 | Spectral-class blackbody/empirical sRGB chromaticities | `StellarEvolutionModel.cs` |
 | **Hayashi (1961)**, *PASJ* 13, 450 | Pre-MS Hayashi contraction track | `StellarEvolutionModel.cs` |
 | **Hermes et al. (2017)**, *ApJS* 232, 23 | White dwarf rotation period distribution | `StellarEvolutionModel.cs` |
 | **Ho (2008)**, *ARA&A* 46, 475 | Low-luminosity AGN (LINER) accretion regimes | `SupermassiveBlackHole.cs` |
@@ -357,6 +366,7 @@ Low-metallicity stars experience reduced opacity and are hotter/brighter and sli
 | **Kennicutt & Evans (2012)**, *ARA&A* 50, 531 | Ionized H II emission nebulae | `GalacticIsmModel.cs` |
 | **King (2016)**, *MNRAS* 456, L109 | Viscous accretion upper mass limit ($6.6\times 10^{10}\,M_\odot$) | `SupermassiveBlackHole.cs` |
 | **Kormendy & Ho (2013)**, *ARA&A* 51, 511 | $M_{\text{BH}}\text{–}M_{\text{bulge}}$ & $M_{\text{BH}}\text{–}\sigma$ scaling relations | `SupermassiveBlackHole.cs` |
+| **Kopparapu et al. (2013)**, *ApJ* 765, 131 | Conservative habitable zone fluxes (Eqs. 2–3) | `StellarEvolutionModel.cs` |
 | **Kraft (1967)**, *ApJ* 150, 551 | Main-sequence rotational velocity break ($1.3\,M_\odot$) | `StellarEvolutionModel.cs` |
 | **Kregel, van der Kruit & de Grijs (2002)**, *MNRAS* 334, 646 | Disk flattening $h_R / z_0$ | `Galaxy.cs` |
 | **Kroupa (2001)**, *MNRAS* 322, 231 | Broken power-law stellar IMF | `StellarEvolutionModel.cs` |
@@ -365,6 +375,7 @@ Low-metallicity stars experience reduced opacity and are hotter/brighter and sli
 | **Larson (1981)**, *MNRAS* 194, 809 | Dark molecular nebula mass–radius relation ($M \propto R^2$) | `GalacticIsmModel.cs` |
 | **Larson (2005)**, *MNRAS* 359, 211 | Dust temperature / Jeans mass & IMF peak | `StellarEvolutionModel.cs` |
 | **Lattimer & Schutz (2005)**, *ApJ* 629, 979 | Neutron star moment of inertia ($k^2 \approx 0.38$) | `StellarEvolutionModel.cs` |
+| **Laughlin, Bodenheimer & Adams (1997)**, *ApJ* 482, 420 | Very low-mass blue dwarf evolutionary track | `HrEvolutionTracks.cs` |
 | **Lima Neto, Gerbal & Márquez (1999)**, *MNRAS* 309, 481 | Deprojected 3D Sérsic exponent $p_n$ | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
 | **Lin & Shu (1964)**, *ApJ* 140, 646 | Logarithmic spiral density-wave geometry | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
 | **Madau & Dickinson (2014)**, *ARA&A* 52, 415 | Cosmic & galactic star formation history (SFH) | `GalaxyStarChunkManager.cs` |
@@ -372,6 +383,7 @@ Low-metallicity stars experience reduced opacity and are hotter/brighter and sli
 | **Mathis, Mezger & Panagia (1983)**, *A&A* 128, 212 | Local interstellar radiation field (ISRF) | `GalacticIsmModel.cs` |
 | **Matteucci & François (1989)**, *MNRAS* 239, 885 | Delayed SN Ia iron enrichment | `GalacticIsmModel.cs` |
 | **Mestel (1952)**, *MNRAS* 112, 583 | White dwarf degenerate cooling law | `StellarEvolutionModel.cs` |
+| **Miller Bertolami (2016)**, *A&A* 588, A25 | Post-AGB / CSPN hot-knee & WD cooling tracks | `HrEvolutionTracks.cs` |
 | **Mosser et al. (2012)**, *A&A* 548, A10 | Red giant envelope & core rotation | `StellarEvolutionModel.cs` |
 | **Narayan & Yi (1995)**, *ApJ* 452, 710 | Quiescent ADAF accretion flow | `SupermassiveBlackHole.cs` |
 | **Nauenberg (1972)**, *ApJ* 175, 417 | Analytic white dwarf mass–radius relation | `StellarEvolutionModel.cs` |
@@ -381,6 +393,10 @@ Low-metallicity stars experience reduced opacity and are hotter/brighter and sli
 | **Padilla & Strauss (2008)**, *MNRAS* 388, 1321 | Intrinsic triaxial axis ratios $(q, s)$ | `Galaxy.cs` |
 | **Pecaut & Mamajek (2013)**, *ApJS* 208, 9 | Bolometric corrections & spectral sequence | `StellarEvolutionModel.cs` |
 | **Peebles (1972)**, *ApJ* 178, 371 | SMBH gravitational sphere of influence $R_{\text{infl}}$ | `SupermassiveBlackHole.cs` |
+| **Peimbert et al. (2007)**, *ApJ* 666, 636 | Helium-to-metal enrichment $\Delta Y/\Delta Z \approx 2.0$ | `StellarEvolutionModel.cs` |
+| **Planck Collaboration (2020)**, *A&A* 641, A6 | Primordial helium mass fraction $Y_p = 0.247$ | `StellarEvolutionModel.cs` |
+| **Pogson (1856)**, *MNRAS* 17, 12 | Apparent visual magnitude distance modulus $m_V = M_V + 5\log_{10}(d_{\text{pc}}/10)$ | `galaxy_star.gdshader` |
+| **Pols et al. (1998)**, *MNRAS* 298, 525 | Metallicity shift of H-R tracks ($\Delta\log T_{\text{eff}}, \Delta\log L$) | `HrEvolutionTracks.cs` |
 | **Pratt et al. (2009)**, *A&A* 498, 361 | Cluster ICM $T_X$ and $L_X$ scaling relations | `GalaxyCluster.cs` |
 | **Prugniel & Simien (1997)**, *A&A* 321, 111 | Sérsic $b_n$ & 3D deprojection approximation | `Galaxy.cs`, `GalaxyVolumeGenerator.cs` |
 | **Reimers (1975)**, *MSRSL* 8, 369 | Red giant wind mass loss | `StellarEvolutionModel.cs` |
@@ -398,6 +414,7 @@ Low-metallicity stars experience reduced opacity and are hotter/brighter and sli
 | **Skumanich (1972)**, *ApJ* 171, 565 | $P \propto t^{1/2}$ magnetic braking law | `StellarEvolutionModel.cs` |
 | **Stahler & Palla (2004)**, *The Formation of Stars* | Pre-MS contraction timescale | `StellarEvolutionModel.cs` |
 | **Steele, Lea & Flood (2014)**, *OOPSLA '14* | SplitMix64 deterministic mixing | `DeterministicHash.cs` |
+| **Stevens (1957)**, *Psychol. Rev.* 64, 153 | Power-law perceptual brightness response ($\gamma = 0.34$) | `galaxy_star.gdshader` |
 | **Strömgren (1939)**, *ApJ* 89, 526 | Emission nebula (H II) ionization sphere | `GalacticIsmModel.cs` |
 | **Thorne (1974)**, *ApJ* 191, 507 | Kerr spin equilibrium upper limit ($a_* = 0.998$) | `SupermassiveBlackHole.cs` |
 | **Tout, Pols, Eggleton & Han (1996)**, *MNRAS* 281, 257 | ZAMS $L(M, Z)$ and $R(M, Z)$ rational fits | `StellarEvolutionModel.cs` |
@@ -427,7 +444,7 @@ Use this registry to track scientific models planned for upcoming scales:
 | Compact Remnants & Initial–Final Mass Relation | Scale 5 | Cummings et al. (2018); Fryer et al. (2012); Nauenberg (1972) | Implemented |
 | Real Physical Nebulae | Scale 2 / 3 | Larson (1981); Sanders et al. (1985); Strömgren (1939); Draine (2003); Frew (2008); Sedov (1959) | Implemented |
 | Resolved Star Clusters (Open & Globular) | Scale 3 | Plummer (1911); King (1962); Lada & Lada (2003) | `[PLANNED]` |
-| Exoplanet Architectures & Habitable Zone | Scale 4 | Kopparapu et al. (2013); Fulton et al. (2017) | `[PLANNED]` |
+| Exoplanet Architectures & Habitable Zone | Scale 4 | Kopparapu et al. (2013); Fulton et al. (2017) | Partial (HZ implemented) |
 | Supernova & AGB Chemical Enrichment Yields | Scale 2 / 3 / 5 | Nomoto et al. (2013); Weinberg et al. (2017); Krumholz & Ting (2018) | Implemented |
 
 ### New Formula & Paper Entry Template

@@ -9,6 +9,11 @@ using StellarEvolution.UniverseMap;
 namespace StellarEvolution.GalaxyView;
 
 /// <summary>
+/// Lightweight snapshot of a currently streamed active star with world position and distance in parsecs.
+/// </summary>
+public readonly record struct ActiveStarEntry(StarStats Star, Vector3 WorldPos, float DistancePc);
+
+/// <summary>
 /// Streams evolved stars and real physical nebulae (emission, dark molecular, reflection,
 /// planetary, and supernova remnants) on the fly inside <see cref="GalaxyViewController"/>
 /// when the camera approaches or flies into the galaxy. Uses a background worker thread with a
@@ -44,6 +49,7 @@ public partial class GalaxyStarChunkManager : Node3D
         public required double TotalMassSolar { get; init; }
         public required MultiMeshInstance3D Instance { get; init; }
         public required StarStats[] Stars { get; init; }
+        public required Color[] BaseLinearColors { get; init; }
     }
 
     public event Action<StarStats, GalacticNebula?>? StarSelected;
@@ -90,9 +96,13 @@ public partial class GalaxyStarChunkManager : Node3D
     private bool _hasSelectedStar;
     private StarStats _selectedStar;
     private int _selectedNebulaIndex = -1;
+    private Func<StarStats, float, bool>? _starFilterPredicate;
+    private bool _isolateFilteredIn3D;
+    private Camera3D? _lastCamera;
 
     private int _activeStarCount;
     public int ActiveStarCount => _activeStarCount;
+    public int ActiveStarsVersion { get; private set; }
     public double ActiveStellarMassSolar => _activeStellarMassSolar;
     public int ActiveChunkCount => _activeChunks.Count;
     public int NebulaCount => _ismModel?.Nebulae.Count ?? 0;
@@ -153,6 +163,7 @@ public partial class GalaxyStarChunkManager : Node3D
             _starMaterial.Shader = starShader;
             _starMaterial.SetShaderParameter("global_alpha", 0.0f);
             _starMaterial.SetShaderParameter("render_radius", CurrentRenderRadiusDisplay);
+            _starMaterial.SetShaderParameter("display_to_pc", 1000.0f / _kpcToDisplay);
         }
         else
         {
@@ -163,8 +174,8 @@ public partial class GalaxyStarChunkManager : Node3D
         {
             Radius = 0.5f,
             Height = 1.0f,
-            RadialSegments = 8,
-            Rings = 4,
+            RadialSegments = 12,
+            Rings = 6,
             Material = _starMaterial
         };
 
@@ -336,6 +347,7 @@ public partial class GalaxyStarChunkManager : Node3D
         if (!_isInitialized || _ismModel == null || !IsInstanceValid(camera))
             return;
 
+        _lastCamera = camera;
         Vector3 camLocal = ToLocal(camera.GlobalPosition);
         Vector3 halfDisplay = _physicalSizeKpc * (0.5f * _kpcToDisplay);
 
@@ -424,6 +436,7 @@ public partial class GalaxyStarChunkManager : Node3D
 
         _starMaterial?.SetShaderParameter("global_alpha", _starVisibilityAlpha);
         _starMaterial?.SetShaderParameter("render_radius", renderRadDisp);
+        _starMaterial?.SetShaderParameter("display_to_pc", 1000.0f / _kpcToDisplay);
 
         if (!_isStreamActive)
             return;
@@ -484,6 +497,7 @@ public partial class GalaxyStarChunkManager : Node3D
             }
         }
 
+        bool visibilityOrCountChanged = false;
         List<Vector3I> toDespawn = [];
         foreach (KeyValuePair<Vector3I, ActiveStarChunk> kvp in _activeChunks)
         {
@@ -495,7 +509,12 @@ public partial class GalaxyStarChunkManager : Node3D
             }
             else if (IsInstanceValid(kvp.Value.Instance))
             {
-                kvp.Value.Instance.Visible = dSq <= renderRadSq;
+                bool shouldBeVis = dSq <= renderRadSq;
+                if (kvp.Value.Instance.Visible != shouldBeVis)
+                {
+                    kvp.Value.Instance.Visible = shouldBeVis;
+                    visibilityOrCountChanged = true;
+                }
             }
         }
 
@@ -505,12 +524,18 @@ public partial class GalaxyStarChunkManager : Node3D
             {
                 _activeStarCount -= removed.Stars.Length;
                 _activeStellarMassSolar = Math.Max(0.0, _activeStellarMassSolar - removed.TotalMassSolar);
+                visibilityOrCountChanged = true;
                 if (IsInstanceValid(removed.Instance))
                 {
                     RemoveChild(removed.Instance);
                     removed.Instance.QueueFree();
                 }
             }
+        }
+
+        if (visibilityOrCountChanged)
+        {
+            ActiveStarsVersion++;
         }
 
         // Enqueue missing chunks intersecting the galaxy box within LoadDistance (RenderDistance + 1)
@@ -570,6 +595,7 @@ public partial class GalaxyStarChunkManager : Node3D
         _activeChunks.Clear();
         _activeStarCount = 0;
         _activeStellarMassSolar = 0.0;
+        ActiveStarsVersion++;
     }
 
     private void WorkerLoop()
@@ -798,15 +824,16 @@ public partial class GalaxyStarChunkManager : Node3D
             };
 
             float visualDiam = ComputeStarVisualDiameter(st, _chunkSizeDisplay);
-            float brightness = ComputeStarBrightness(st);
+            float effAbsMagV = ComputeEffectiveAbsMagV(st);
+            Color linCol = StellarEvolutionModel.SrgbToLinear(st.Color);
 
             // Store offsets relative to chunk origin for full float32 precision inside sub-parsec chunks
             Vector3 localOffset = (posKpc - _boundsCenterKpc) * _kpcToDisplay - chunkCenterDisplay;
             Basis basis = Basis.Identity.Scaled(new Vector3(visualDiam, visualDiam, visualDiam));
             stars.Add(st);
             xforms.Add(new Transform3D(basis, localOffset));
-            colors.Add(new Color(st.Color.R, st.Color.G, st.Color.B, brightness));
-            customs.Add(new Color(glowProfile, 0.0f, 0.0f, 0.0f));
+            colors.Add(new Color(linCol.R, linCol.G, linCol.B, 1.0f));
+            customs.Add(new Color(glowProfile, effAbsMagV, 0.0f, 0.0f));
 
             accumulatedMass += starMass;
             if (starMass > remaining)
@@ -878,16 +905,113 @@ public partial class GalaxyStarChunkManager : Node3D
             };
             AddChild(inst);
 
-            _activeChunks[data.ChunkCoord] = new ActiveStarChunk
+            var newChunk = new ActiveStarChunk
             {
                 Coord = data.ChunkCoord,
                 TotalMassSolar = data.TotalMassSolar,
                 Instance = inst,
-                Stars = data.Stars
+                Stars = data.Stars,
+                BaseLinearColors = data.Colors
             };
+            _activeChunks[data.ChunkCoord] = newChunk;
+            if (_isolateFilteredIn3D && _starFilterPredicate != null)
+            {
+                ApplyFilterToChunk(newChunk, _lastCamera);
+            }
             _activeStarCount += data.Stars.Length;
             _activeStellarMassSolar += data.TotalMassSolar;
+            ActiveStarsVersion++;
             finalized++;
+        }
+    }
+
+    /// <summary>
+    /// Populates <paramref name="output"/> with all currently visible active stars and their distances in parsecs.
+    /// </summary>
+    public void CollectActiveStars(Camera3D camera, List<ActiveStarEntry> output)
+    {
+        output.Clear();
+        if (!_isInitialized || !IsInstanceValid(camera))
+            return;
+
+        Vector3 camPos = camera.GlobalPosition;
+        float dispToPc = 1000.0f / _kpcToDisplay;
+        foreach (ActiveStarChunk entry in _activeChunks.Values)
+        {
+            if (!IsInstanceValid(entry.Instance) || !entry.Instance.Visible)
+                continue;
+
+            StarStats[] stars = entry.Stars;
+            for (int i = 0; i < stars.Length; i++)
+            {
+                Vector3 wp = ToGlobal((stars[i].LocalPosKpc - _boundsCenterKpc) * _kpcToDisplay);
+                output.Add(new ActiveStarEntry(stars[i], wp, camPos.DistanceTo(wp) * dispToPc));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Programmatically selects a star, raises <see cref="StarSelected"/>, and returns its world position.
+    /// </summary>
+    public Vector3 SelectStar(StarStats star)
+    {
+        _hasSelectedStar = true;
+        _selectedStar = star;
+        _selectedNebulaIndex = -1;
+        GalacticNebula? host = _ismModel != null && star.HostNebulaIndex >= 0 && star.HostNebulaIndex < _ismModel.Nebulae.Count
+            ? _ismModel.Nebulae[star.HostNebulaIndex]
+            : null;
+        StarSelected?.Invoke(star, host);
+        return ToGlobal((star.LocalPosKpc - _boundsCenterKpc) * _kpcToDisplay);
+    }
+
+    /// <summary>
+    /// Applies or clears 3D star dimming for non-matching stars based on the active search filter predicate.
+    /// </summary>
+    public void SetStarFilter(Func<StarStats, float, bool>? predicate, Camera3D? camera, bool isolateIn3D)
+    {
+        _starFilterPredicate = predicate;
+        _isolateFilteredIn3D = isolateIn3D;
+        foreach (ActiveStarChunk chunk in _activeChunks.Values)
+        {
+            ApplyFilterToChunk(chunk, camera);
+        }
+    }
+
+    private void ApplyFilterToChunk(ActiveStarChunk chunk, Camera3D? camera)
+    {
+        if (!IsInstanceValid(chunk.Instance) || chunk.Instance.Multimesh == null)
+            return;
+
+        MultiMesh mm = chunk.Instance.Multimesh;
+        Color[] baseColors = chunk.BaseLinearColors;
+        StarStats[] stars = chunk.Stars;
+        int count = Math.Min(stars.Length, baseColors.Length);
+
+        if (!_isolateFilteredIn3D || _starFilterPredicate == null)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                mm.SetInstanceColor(i, baseColors[i]);
+            }
+            return;
+        }
+
+        bool hasCam = camera != null && IsInstanceValid(camera);
+        Vector3 camPos = hasCam ? camera!.GlobalPosition : Vector3.Zero;
+        float dispToPc = 1000.0f / _kpcToDisplay;
+
+        for (int i = 0; i < count; i++)
+        {
+            float distPc = 0.0f;
+            if (hasCam)
+            {
+                Vector3 wp = ToGlobal((stars[i].LocalPosKpc - _boundsCenterKpc) * _kpcToDisplay);
+                distPc = camPos.DistanceTo(wp) * dispToPc;
+            }
+            bool matches = _starFilterPredicate(stars[i], distPc);
+            Color c = baseColors[i];
+            mm.SetInstanceColor(i, new Color(c.R, c.G, c.B, matches ? 1.0f : 0.06f));
         }
     }
 
@@ -1040,38 +1164,39 @@ public partial class GalaxyStarChunkManager : Node3D
         float rel;
         if (st.State == StellarEvolutionState.BlackHole)
         {
-            rel = 0.012f;
+            rel = 0.014f;
         }
-        else if (st.State == StellarEvolutionState.WhiteDwarf || st.State == StellarEvolutionState.NeutronStar)
+        else if (st.State == StellarEvolutionState.NeutronStar)
         {
-            rel = 0.0065f;
+            rel = 0.0050f;
         }
         else if (st.State == StellarEvolutionState.BrownDwarf)
         {
-            rel = 0.0055f;
+            rel = 0.0052f;
+        }
+        else if (st.State == StellarEvolutionState.WhiteDwarf)
+        {
+            double logLvWd = -0.4 * (Math.Clamp(st.AbsoluteMagV, 5.0, 20.0) - 4.83);
+            rel = (float)Math.Clamp(0.0075 + 0.0012 * logLvWd, 0.0048, 0.011);
         }
         else
         {
-            double logL = Math.Log10(Math.Max(st.LuminositySolar, 1e-4));
-            rel = (float)(0.0075 + 0.0036 * Math.Clamp(logL + 2.0, 0.0, 7.5));
+            // Scale bounding sphere from optical visual magnitude M_V so faint dwarfs stay pinpoint
+            // while bright giants/supergiants have headroom for their HDR bloom coronas
+            double logLv = Math.Clamp(-0.4 * (st.AbsoluteMagV - 4.83), -5.0, 5.5);
+            rel = (float)(0.013 * Math.Pow(10.0, 0.145 * logLv));
             if (st.State is StellarEvolutionState.Supergiant or StellarEvolutionState.AsymptoticGiant)
-                rel *= 1.25f;
-            rel = Math.Clamp(rel, 0.0055f, 0.042f);
+                rel *= 1.18f;
+            rel = Math.Clamp(rel, 0.0048f, 0.072f);
         }
         return rel * chunkSizeDisplay;
     }
 
-    private static float ComputeStarBrightness(StarStats st)
+    private static float ComputeEffectiveAbsMagV(StarStats st)
     {
         if (st.State == StellarEvolutionState.BlackHole)
-            return 0.90f;
-        if (st.State == StellarEvolutionState.BrownDwarf)
-            return 0.35f;
-        if (st.State == StellarEvolutionState.WhiteDwarf || st.State == StellarEvolutionState.NeutronStar)
-            return 0.78f;
-
-        double logL = Math.Log10(Math.Max(st.LuminositySolar, 1e-4));
-        return Math.Clamp((float)(0.42 + 0.08 * Math.Clamp(logL + 2.0, 0.0, 7.5)), 0.35f, 1.0f);
+            return 15.5f; // Quiescent stellar-BH accretion rim, faint unless close
+        return (float)Math.Clamp(st.AbsoluteMagV, -12.0, 32.0);
     }
 
     private static Vector3I LocalToChunkCoord(Vector3 localPos, float chunkSizeDisplay)
