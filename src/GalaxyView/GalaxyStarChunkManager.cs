@@ -966,6 +966,30 @@ public partial class GalaxyStarChunkManager : Node3D
     }
 
     /// <summary>
+    /// Selects a star reticle and returns its world position without raising <see cref="StarSelected"/>.
+    /// </summary>
+    public Vector3 FocusStar(StarStats star)
+    {
+        _hasSelectedStar = true;
+        _selectedStar = star;
+        _selectedNebulaIndex = -1;
+        return ToGlobal((star.LocalPosKpc - _boundsCenterKpc) * _kpcToDisplay);
+    }
+
+    /// <summary>
+    /// Selects a nebula reticle and returns its world position without raising <see cref="NebulaSelected"/>.
+    /// </summary>
+    public Vector3 FocusNebula(GalacticNebula nebula)
+    {
+        _hasSelectedStar = false;
+        _selectedNebulaIndex = nebula.Index;
+        return ToGlobal((nebula.PositionKpc - _boundsCenterKpc) * _kpcToDisplay);
+    }
+
+    public float GetNebulaVisualRadiusDisplay(GalacticNebula nebula) =>
+        nebula.VisualRadiusKpc * _kpcToDisplay;
+
+    /// <summary>
     /// Applies or clears 3D star dimming for non-matching stars based on the active search filter predicate.
     /// </summary>
     public void SetStarFilter(Func<StarStats, float, bool>? predicate, Camera3D? camera, bool isolateIn3D)

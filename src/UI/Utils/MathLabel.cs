@@ -27,7 +27,7 @@ public partial class MathLabel : Control
     }
 
     private const float ScriptSizeScale = 0.72f;
-    private const int MinScriptFontSize = 8;
+    private const int MinScriptFontSize = 7;
     private const float SuperscriptShiftFactor = 0.34f;
     private const float SubscriptShiftFactor = 0.24f;
 
@@ -36,6 +36,7 @@ public partial class MathLabel : Control
     private int _fontSize = ExponentialTheme.FontSizeBody;
     private Color _fontColor = ExponentialTheme.TextPrimary;
     private HorizontalAlignment _horizontalAlignment = HorizontalAlignment.Left;
+    private bool _clipWidth;
 
     private readonly List<TextRun> _runs = [];
     private float _cachedWidth;
@@ -108,6 +109,20 @@ public partial class MathLabel : Control
         }
     }
 
+    public bool ClipWidth
+    {
+        get => _clipWidth;
+        set
+        {
+            if (_clipWidth == value)
+                return;
+            _clipWidth = value;
+            ClipContents = value;
+            UpdateMinimumSize();
+            QueueRedraw();
+        }
+    }
+
     public MathLabel()
     {
         MouseFilter = MouseFilterEnum.Ignore;
@@ -115,7 +130,7 @@ public partial class MathLabel : Control
     }
 
     public override Vector2 _GetMinimumSize() =>
-        new(MathF.Ceiling(_cachedWidth), _cachedHeight);
+        new(_clipWidth ? 0.0f : MathF.Ceiling(_cachedWidth), _cachedHeight);
 
     public override void _Notification(int what)
     {
@@ -141,6 +156,10 @@ public partial class MathLabel : Control
             HorizontalAlignment.Right => MathF.Floor(Size.X - _cachedWidth),
             _ => 0.0f
         };
+        if (_clipWidth && _cachedWidth > Size.X)
+        {
+            x = 0.0f;
+        }
 
         float baselineY = MathF.Floor((Size.Y - _cachedHeight) * 0.5f + _cachedTopPad + _cachedAscent);
 

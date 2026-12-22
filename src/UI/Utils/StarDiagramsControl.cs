@@ -43,7 +43,8 @@ public partial class StarDiagramsControl : Control
     public StarDiagramsControl()
     {
         MouseFilter = MouseFilterEnum.Ignore;
-        ClipContents = false;
+        SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        ClipContents = true;
         Visible = false;
     }
 

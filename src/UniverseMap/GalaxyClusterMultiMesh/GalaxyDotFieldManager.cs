@@ -499,6 +499,45 @@ public partial class GalaxyDotFieldManager : Node3D
 		}
 	}
 
+	public void FocusGalaxy(Galaxy galaxy)
+	{
+		if (ChunkManager == null || !IsInstanceValid(ChunkManager))
+			return;
+
+		if (!IsInspectingCluster || _inspectedClusterSeed != galaxy.MotherCluster.Seed)
+		{
+			EnterClusterInspection(galaxy.MotherCluster, focusCamera: false);
+		}
+
+		if (_populated.TryGetValue(_inspectedClusterSeed, out PopulatedCluster? entry))
+		{
+			int prevSelected = _selectedGalaxyIndex;
+			int newSelected = -1;
+			for (int i = 0; i < entry.Galaxies.Count; i++)
+			{
+				if (entry.Galaxies[i].Seed == galaxy.Seed)
+				{
+					newSelected = i;
+					break;
+				}
+			}
+
+			if (newSelected >= 0 && newSelected != prevSelected)
+			{
+				_selectedGalaxyIndex = newSelected;
+				RefreshSingleGalaxyVisual(entry, prevSelected);
+				RefreshSingleGalaxyVisual(entry, _selectedGalaxyIndex);
+			}
+		}
+
+		if (ChunkManager.TargetCamera is OrbitCamera orbitCamera && IsInstanceValid(orbitCamera))
+		{
+			Vector3 worldPos = ChunkManager.ToGlobal(galaxy.GetWorldPosition(ChunkManager.ChunkSize));
+			float dotRadius = 0.5f * ComputeGalaxyPhysicalDiameterUnits(galaxy);
+			orbitCamera.FocusOn(worldPos, dotRadius, distanceMultiplierOverride: 8.0f, minDistanceOverride: 0.02f, allowTargetZoom: false);
+		}
+	}
+
 	public void EnterClusterInspection(GalaxyCluster cluster, bool focusCamera = true)
 	{
 		if (ChunkManager == null || !IsInstanceValid(ChunkManager))

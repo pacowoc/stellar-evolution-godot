@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Godot;
 using StellarEvolution.UI.Utils;
 using StellarEvolution.UniverseMap;
@@ -46,25 +47,17 @@ public partial class GalaxyViewController : Node3D
 	private MathLabel? _streamStatusLabel;
 	private MathLabel? _smbhHudValueLabel;
 
+	private CanvasLayer? _uiLayer;
 	private UiSidebar? _sidebar;
-	private PanelContainer? _galaxyPanel;
+	private FloatingWindowPanel? _galaxyPanel;
 	private StarSearchPanel? _starSearchPanel;
 	private const string GalaxyHudSidebarId = "galaxy_hud";
-	private const string ObjectPanelSidebarId = "object_info";
 	private const string SearchPanelSidebarId = "star_search";
-	private string _currentObjectSidebarTitle = "Object";
-	private bool _hasActiveObjectSelection;
 	private float _searchRefreshAccum;
 
-	private PanelContainer? _objectPanel;
-	private Label? _objTypeLabel;
-	private Label? _objNameLabel;
-	private MathLabel? _objHeroLabel;
-	private MathLabel? _objSubLabel;
-	private ScrollContainer? _objScroll;
-	private StarDiagramsControl? _starDiagrams;
-	private HSeparator? _objDiagramsSep;
-	private VBoxContainer? _objRowsBox;
+	private readonly Dictionary<string, ObjectInspectionWindow> _objectWindows = [];
+	private readonly Dictionary<string, Action> _objectWindowGoToActions = [];
+	private int _objectWindowCascadeIndex;
 
 	private GalaxyVolumeGenerator.ProgressiveVolumeSession? _refinementSession;
 	private GalaxyVolumeGenerator.GeneratedGalaxyVolumeData? _pendingUploadData;
@@ -128,8 +121,19 @@ public partial class GalaxyViewController : Node3D
 			_starManager.StarSelected -= OnStarSelected;
 			_starManager.NebulaSelected -= OnNebulaSelected;
 			_starManager.SmbhSelected -= OnSmbhSelected;
-			_starManager.ObjectSelectionCleared -= HideObjectPanel;
 		}
+
+		foreach (ObjectInspectionWindow win in _objectWindows.Values)
+		{
+			if (IsInstanceValid(win))
+			{
+				win.GoToRequested -= OnObjectWindowGoToRequested;
+				win.MinimizeRequested -= OnObjectWindowMinimizeRequested;
+				win.CloseRequested -= OnObjectWindowCloseRequested;
+			}
+		}
+		_objectWindows.Clear();
+		_objectWindowGoToActions.Clear();
 
 		_refinementSession?.Dispose();
 		_refinementSession = null;
@@ -213,7 +217,6 @@ public partial class GalaxyViewController : Node3D
 		_starManager.StarSelected += OnStarSelected;
 		_starManager.NebulaSelected += OnNebulaSelected;
 		_starManager.SmbhSelected += OnSmbhSelected;
-		_starManager.ObjectSelectionCleared += HideObjectPanel;
 		_fogVolume.AddChild(_starManager);
 
 		// Kick off progressive background GPU refinement (128³ → 256³ → 512³) without blocking _Ready
@@ -245,78 +248,121 @@ public partial class GalaxyViewController : Node3D
 			Layer = 10
 		};
 		AddChild(uiLayer);
-
-		var panel = new PanelContainer
-		{
-			AnchorLeft = 1.0f,
-			AnchorRight = 1.0f,
-			AnchorTop = 0.0f,
-			AnchorBottom = 0.0f,
-			OffsetLeft = -(ExponentialTheme.DefaultPanelWidth + ExponentialTheme.DefaultPanelMargin),
-			OffsetRight = -ExponentialTheme.DefaultPanelMargin,
-			OffsetTop = ExponentialTheme.DefaultPanelMargin,
-			OffsetBottom = ExponentialTheme.DefaultPanelMargin,
-			CustomMinimumSize = new Vector2(ExponentialTheme.DefaultPanelWidth, 0.0f),
-			MouseFilter = Control.MouseFilterEnum.Stop
-		};
-		ExponentialTheme.ApplyPanelStyle(panel);
-		uiLayer.AddChild(panel);
-		_galaxyPanel = panel;
+		_uiLayer = uiLayer;
 
 		_sidebar = new UiSidebar { Name = "GalaxyUiSidebar" };
 		uiLayer.AddChild(_sidebar);
 
-		var rootVBox = new VBoxContainer();
+		var panel = new FloatingWindowPanel
+		{
+			Name = "GalaxyHudPanel",
+			MinWindowSize = new Vector2(ExponentialTheme.MinPanelWidth, 220.0f)
+		};
+		uiLayer.AddChild(panel);
+		_sidebar.RegisterWindow(
+			GalaxyHudSidebarId,
+			_snapshot.Name,
+			panel,
+			category: SidebarWindowCategory.Galaxy,
+			onGoTo: ResetCameraToGalaxyOverview
+		);
+		panel.ConfigureInitialPlacement(FloatingWindowPanel.DockPreset.TopRight, ExponentialTheme.DefaultPanelWidth, height: 500.0f);
+		panel.FocusWindow();
+		_galaxyPanel = panel;
+
+		var rootVBox = new VBoxContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			SizeFlagsVertical = Control.SizeFlags.ExpandFill
+		};
 		rootVBox.AddThemeConstantOverride("separation", ExponentialTheme.SectionSeparation);
 		panel.AddChild(rootVBox);
 
-		// Header
+		// Header (draggable)
 		var header = new HBoxContainer();
 		header.AddThemeConstantOverride("separation", ExponentialTheme.HeaderSeparation);
+		panel.RegisterDragHandle(header);
 		rootVBox.AddChild(header);
 
-		var titleBox = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+		var titleBox = new VBoxContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
 		titleBox.AddThemeConstantOverride("separation", ExponentialTheme.TitleSeparation);
 		header.AddChild(titleBox);
 
-		titleBox.AddChild(ExponentialTheme.CreateLabel(
+		Label morphLabel = ExponentialTheme.CreateLabel(
 			$"{_snapshot.Morphology.ToUpperInvariant()}  \u00b7  {_snapshot.MotherClusterName.ToUpperInvariant()}",
 			ExponentialTheme.FontSizeCaption,
 			ExponentialTheme.TextMuted
-		));
+		);
+		morphLabel.MouseFilter = Control.MouseFilterEnum.Ignore;
+		titleBox.AddChild(morphLabel);
 		Label nameLabel = ExponentialTheme.CreateLabel(
 			_snapshot.Name,
 			ExponentialTheme.FontSizeTitle,
 			ExponentialTheme.TextPrimary
 		);
 		nameLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+		nameLabel.MouseFilter = Control.MouseFilterEnum.Ignore;
 		titleBox.AddChild(nameLabel);
 
-		header.AddChild(ExponentialTheme.CreateMinimizeButton(MinimizeGalaxyHud));
+		var headerButtons = new HBoxContainer
+		{
+			SizeFlagsVertical = Control.SizeFlags.ShrinkBegin
+		};
+		headerButtons.AddThemeConstantOverride("separation", 2);
+		headerButtons.AddChild(ExponentialTheme.CreateGoButton(ResetCameraToGalaxyOverview, $"Go to {_snapshot.Name} overview"));
+		headerButtons.AddChild(ExponentialTheme.CreateMinimizeButton(MinimizeGalaxyHud));
+		header.AddChild(headerButtons);
 
 		rootVBox.AddChild(ExponentialTheme.CreateHairlineSeparator());
+
+		// Scrollable body (hero inset + structural decomposition rows)
+		var hudScroll = new ScrollContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+			SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+			HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
+			VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
+			CustomMinimumSize = new Vector2(0.0f, 80.0f)
+		};
+		ExponentialTheme.ApplyScrollbarTheme(hudScroll);
+		rootVBox.AddChild(hudScroll);
+
+		var hudContent = new VBoxContainer
+		{
+			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+		};
+		hudContent.AddThemeConstantOverride("separation", ExponentialTheme.SectionSeparation);
+		hudScroll.AddChild(hudContent);
 
 		// Hero inset
 		var inset = new PanelContainer();
 		ExponentialTheme.ApplyInsetStyle(inset);
-		rootVBox.AddChild(inset);
+		hudContent.AddChild(inset);
 
 		var insetBox = new VBoxContainer();
 		insetBox.AddThemeConstantOverride("separation", ExponentialTheme.InsetSeparation);
 		inset.AddChild(insetBox);
 
-		insetBox.AddChild(ExponentialTheme.CreateMathLabel(
+		MathLabel heroMassLabel = ExponentialTheme.CreateMathLabel(
 			$"M_\u2605 = {AstronomicalUnits.FormatSolarMassMath(_snapshot.StellarMassSolar, 2)}",
 			ExponentialTheme.FontSizeHero,
 			ExponentialTheme.TextPrimary,
 			alignment: HorizontalAlignment.Center
-		));
-		insetBox.AddChild(ExponentialTheme.CreateMathLabel(
+		);
+		heroMassLabel.ClipWidth = true;
+		insetBox.AddChild(heroMassLabel);
+		MathLabel heroSubLabel = ExponentialTheme.CreateMathLabel(
 			$"t = {_snapshot.AgeGyr:F2} Gyr  \u00b7  Z = {_snapshot.MetallicitySolar:F2} Z_\u2609  \u00b7  [Fe/H] = {_snapshot.MetallicityFeH:+0.00;-0.00}",
 			ExponentialTheme.FontSizeBody,
 			ExponentialTheme.TextSecondary,
 			alignment: HorizontalAlignment.Center
-		));
+		);
+		heroSubLabel.ClipWidth = true;
+		insetBox.AddChild(heroSubLabel);
 		insetBox.AddChild(ExponentialTheme.CreateHairlineSeparator());
 		_gridFormulaLabel = ExponentialTheme.CreateMathLabel(
 			$"R_e = {_snapshot.EffectiveRadiusKpc:F2} kpc  \u00b7  Baking {GalaxyVolumeGenerator.Resolution}^3...",
@@ -325,21 +371,24 @@ public partial class GalaxyViewController : Node3D
 			italic: true,
 			alignment: HorizontalAlignment.Center
 		);
+		_gridFormulaLabel.ClipWidth = true;
 		insetBox.AddChild(_gridFormulaLabel);
-		insetBox.AddChild(ExponentialTheme.CreateLabel(
+		Label idLabel = ExponentialTheme.CreateLabel(
 			$"id = 0x{_snapshot.Seed:X16}",
 			ExponentialTheme.FontSizeCaption,
 			ExponentialTheme.TextMuted,
 			alignment: HorizontalAlignment.Center
-		));
+		);
+		idLabel.ClipText = true;
+		insetBox.AddChild(idLabel);
 
-		rootVBox.AddChild(ExponentialTheme.CreateHairlineSeparator());
+		hudContent.AddChild(ExponentialTheme.CreateHairlineSeparator());
 
 		// Structural decomposition rows (peer-reviewed paper parameters)
 		GalaxyStructureParameters s = _snapshot.Structure;
 		var structBox = new VBoxContainer();
 		structBox.AddThemeConstantOverride("separation", ExponentialTheme.RowSeparation);
-		rootVBox.AddChild(structBox);
+		hudContent.AddChild(structBox);
 
 		ExponentialTheme.AddKeyValueRow(structBox, "Bulge-to-Total  B/T").Text = $"{s.BulgeToTotal:F2}";
 		ExponentialTheme.AddKeyValueRow(structBox, "S\u00e9rsic  n / b_n / p_n").Text =
@@ -463,14 +512,16 @@ public partial class GalaxyViewController : Node3D
 		backButton.Pressed += ReturnToClusterMap;
 		rootVBox.AddChild(backButton);
 
-		rootVBox.AddChild(ExponentialTheme.CreateLabel(
+		Label hudFooter = ExponentialTheme.CreateLabel(
 			"Drag rotate  \u00b7  WASD/QE fly  \u00b7  Scroll zoom  \u00b7  / search  \u00b7  H UI  \u00b7  R reset",
 			ExponentialTheme.FontSizeCaption,
 			ExponentialTheme.TextFooter,
 			alignment: HorizontalAlignment.Center
-		));
-
-		BuildObjectInspectionPanel(uiLayer);
+		);
+		hudFooter.MouseFilter = Control.MouseFilterEnum.Ignore;
+		hudFooter.ClipText = true;
+		hudFooter.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+		rootVBox.AddChild(hudFooter);
 
 		_starSearchPanel = new StarSearchPanel
 		{
@@ -484,318 +535,167 @@ public partial class GalaxyViewController : Node3D
 		uiLayer.AddChild(_starSearchPanel);
 	}
 
-	private void BuildObjectInspectionPanel(CanvasLayer uiLayer)
+	private void OpenOrFocusObjectWindow(string windowId, Action<ObjectInspectionWindow> populate, Action onGoTo)
 	{
-		_objectPanel = new PanelContainer
+		_objectWindowGoToActions[windowId] = onGoTo;
+		if (_objectWindows.TryGetValue(windowId, out ObjectInspectionWindow? existing) && IsInstanceValid(existing))
 		{
-			AnchorLeft = 0.0f,
-			AnchorRight = 0.0f,
-			AnchorTop = 0.0f,
-			AnchorBottom = 0.0f,
-			OffsetLeft = ExponentialTheme.DefaultPanelMargin,
-			OffsetRight = ExponentialTheme.DefaultPanelMargin + ExponentialTheme.DefaultPanelWidth,
-			OffsetTop = ExponentialTheme.DefaultPanelMargin,
-			OffsetBottom = ExponentialTheme.DefaultPanelMargin,
-			CustomMinimumSize = new Vector2(ExponentialTheme.DefaultPanelWidth, 0.0f),
-			MouseFilter = Control.MouseFilterEnum.Stop,
-			Visible = false
-		};
-		ExponentialTheme.ApplyPanelStyle(_objectPanel);
-		uiLayer.AddChild(_objectPanel);
-
-		var root = new VBoxContainer();
-		root.AddThemeConstantOverride("separation", ExponentialTheme.SectionSeparation);
-		_objectPanel.AddChild(root);
-
-		var header = new HBoxContainer();
-		header.AddThemeConstantOverride("separation", ExponentialTheme.HeaderSeparation);
-		root.AddChild(header);
-
-		var titleBox = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-		titleBox.AddThemeConstantOverride("separation", ExponentialTheme.TitleSeparation);
-		header.AddChild(titleBox);
-
-		_objTypeLabel = ExponentialTheme.CreateLabel("", ExponentialTheme.FontSizeCaption, ExponentialTheme.TextMuted);
-		titleBox.AddChild(_objTypeLabel);
-
-		_objNameLabel = ExponentialTheme.CreateLabel("", ExponentialTheme.FontSizeTitle, ExponentialTheme.TextPrimary);
-		_objNameLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-		titleBox.AddChild(_objNameLabel);
-
-		var headerButtons = new HBoxContainer
-		{
-			SizeFlagsVertical = Control.SizeFlags.ShrinkBegin
-		};
-		headerButtons.AddThemeConstantOverride("separation", 2);
-		headerButtons.AddChild(ExponentialTheme.CreateMinimizeButton(MinimizeObjectPanel));
-		headerButtons.AddChild(ExponentialTheme.CreateCloseButton(HideObjectPanel));
-		header.AddChild(headerButtons);
-		root.AddChild(ExponentialTheme.CreateHairlineSeparator());
-
-		var inset = new PanelContainer();
-		ExponentialTheme.ApplyInsetStyle(inset);
-		root.AddChild(inset);
-
-		var insetBox = new VBoxContainer();
-		insetBox.AddThemeConstantOverride("separation", ExponentialTheme.InsetSeparation);
-		inset.AddChild(insetBox);
-
-		_objHeroLabel = ExponentialTheme.CreateMathLabel(
-			"",
-			ExponentialTheme.FontSizeHero,
-			ExponentialTheme.TextPrimary,
-			alignment: HorizontalAlignment.Center
-		);
-		insetBox.AddChild(_objHeroLabel);
-
-		_objSubLabel = ExponentialTheme.CreateMathLabel(
-			"",
-			ExponentialTheme.FontSizeBody,
-			ExponentialTheme.TextSecondary,
-			alignment: HorizontalAlignment.Center
-		);
-		insetBox.AddChild(_objSubLabel);
-
-		root.AddChild(ExponentialTheme.CreateHairlineSeparator());
-
-		_objScroll = new ScrollContainer
-		{
-			HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
-			VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
-			CustomMinimumSize = new Vector2(0.0f, 380.0f)
-		};
-		root.AddChild(_objScroll);
-
-		var scrollContent = new VBoxContainer
-		{
-			SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
-		};
-		scrollContent.AddThemeConstantOverride("separation", ExponentialTheme.SectionSeparation);
-		_objScroll.AddChild(scrollContent);
-
-		_starDiagrams = new StarDiagramsControl();
-		scrollContent.AddChild(_starDiagrams);
-
-		_objDiagramsSep = ExponentialTheme.CreateHairlineSeparator();
-		_objDiagramsSep.Visible = false;
-		scrollContent.AddChild(_objDiagramsSep);
-
-		_objRowsBox = new VBoxContainer();
-		_objRowsBox.AddThemeConstantOverride("separation", ExponentialTheme.RowSeparation);
-		scrollContent.AddChild(_objRowsBox);
-	}
-
-	private void SetObjectPanelWidth(float width)
-	{
-		if (_objectPanel == null)
-			return;
-		_objectPanel.OffsetRight = ExponentialTheme.DefaultPanelMargin + width;
-		_objectPanel.CustomMinimumSize = new Vector2(width, 0.0f);
-	}
-
-	private void UpdateObjectScrollHeight(bool hasDiagrams)
-	{
-		if (_objScroll == null)
-			return;
-		float vpH = GetViewport()?.GetVisibleRect().Size.Y ?? 720.0f;
-		float targetH = hasDiagrams
-			? Math.Clamp(vpH - 190.0f, 280.0f, 760.0f)
-			: Math.Clamp(vpH - 210.0f, 150.0f, 220.0f);
-		_objScroll.CustomMinimumSize = new Vector2(0.0f, targetH);
-	}
-
-	private void ClearObjRows()
-	{
-		if (_objRowsBox == null)
-			return;
-		foreach (Node child in _objRowsBox.GetChildren())
-		{
-			_objRowsBox.RemoveChild(child);
-			child.QueueFree();
-		}
-	}
-
-	private void OnStarSelected(StarStats star, GalacticNebula? hostNebula)
-	{
-		if (_objectPanel == null || _objRowsBox == null)
-			return;
-
-		_objTypeLabel!.Text = StellarEvolutionModel.GetStateDisplayName(star.State).ToUpperInvariant();
-		_objNameLabel!.Text = CelestialNameGenerator.Generate(star.Seed);
-		_objHeroLabel!.Text = star.State == StellarEvolutionState.BlackHole
-			? $"M = {star.CurrentMassSolar:F2} M_\u2609"
-			: $"{star.SpectralClass}  \u00b7  M = {star.CurrentMassSolar:F2} M_\u2609";
-		_objSubLabel!.Text = star.State == StellarEvolutionState.BlackHole
-			? $"R_s = {star.RadiusSolar * 695700.0:F1} km  \u00b7  a_* = {star.SpinAStar:F3}"
-			: $"T_{{eff}} = {star.EffectiveTempK:N0} K  \u00b7  L = {AstronomicalUnits.FormatScientificMath(star.LuminositySolar, 2)} L_\u2609";
-
-		ClearObjRows();
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Initial Mass  M_0").Text = $"{star.InitialMassSolar:F3} M_\u2609";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Radius  R").Text = star.RadiusSolar < 0.01
-			? $"{star.RadiusSolar * 695700.0:F0} km"
-			: $"{star.RadiusSolar:F2} R_\u2609";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Surface Grav.  log g").Text = $"{star.LogG:F2}";
-		double vEsc = StellarEvolutionModel.ComputeEscapeVelocityKmS(star.CurrentMassSolar, star.RadiusSolar, star.State);
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Escape Vel.  v_{esc}").Text = star.State == StellarEvolutionState.BlackHole
-			? "c (299,792 km/s)"
-			: (vEsc >= 100_000.0 ? $"{AstronomicalUnits.FormatScientificMath(vEsc, 2)} km/s" : $"{vEsc:N0} km/s");
-		if (star.State != StellarEvolutionState.BlackHole)
-		{
-			double rho = StellarEvolutionModel.ComputeMeanDensityGCm3(star.CurrentMassSolar, star.RadiusSolar);
-			ExponentialTheme.AddKeyValueRow(_objRowsBox, "Mean Density  \u03c1").Text = $"{AstronomicalUnits.FormatScientificMath(rho, 2)} g/cm^3";
-			ExponentialTheme.AddKeyValueRow(_objRowsBox, "Abs. Mag  M_V").Text = $"{star.AbsoluteMagV:F2}";
-			(double InnerAu, double OuterAu)? hz = StellarEvolutionModel.ComputeHabitableZoneAu(star);
-			if (hz.HasValue)
+			if (_sidebar != null && _sidebar.IsMinimized(windowId))
 			{
-				ExponentialTheme.AddKeyValueRow(_objRowsBox, "Habitable Zone").Text = $"{hz.Value.InnerAu:F2} \u2013 {hz.Value.OuterAu:F2} AU";
+				_sidebar.RestorePanel(windowId);
 			}
+			else
+			{
+				existing.Visible = true;
+				existing.FocusWindow();
+			}
+			return;
 		}
-		if (star.State == StellarEvolutionState.BlackHole)
-		{
-			ExponentialTheme.AddKeyValueRow(_objRowsBox, "Kerr Spin  a_*").Text = $"{star.SpinAStar:F3}";
-			ExponentialTheme.AddKeyValueRow(_objRowsBox, "Ang. Momentum  J").Text = $"{AstronomicalUnits.FormatScientificMath(star.AngularMomentumCgs, 2)} g\u00b7cm^2/s";
-		}
-		else if (star.State == StellarEvolutionState.NeutronStar)
-		{
-			ExponentialTheme.AddKeyValueRow(_objRowsBox, "Spin Period  P").Text = $"{StellarEvolutionModel.FormatRotationPeriod(star.RotationPeriodDays)}  (a_* = {star.SpinAStar:F3})";
-			ExponentialTheme.AddKeyValueRow(_objRowsBox, "Equat. Vel.  v_{rot}").Text = $"{star.EquatorialVelocityKmS:F0} km/s";
-			ExponentialTheme.AddKeyValueRow(_objRowsBox, "Ang. Momentum  J").Text = $"{AstronomicalUnits.FormatScientificMath(star.AngularMomentumCgs, 2)} g\u00b7cm^2/s";
-		}
-		else
-		{
-			string vStr = star.EquatorialVelocityKmS < 10.0
-				? $"{star.EquatorialVelocityKmS:F2} km/s"
-				: $"{star.EquatorialVelocityKmS:F1} km/s";
-			ExponentialTheme.AddKeyValueRow(_objRowsBox, "Rotation  P / v_{rot}").Text = $"{StellarEvolutionModel.FormatRotationPeriod(star.RotationPeriodDays)}  /  {vStr}";
-			ExponentialTheme.AddKeyValueRow(_objRowsBox, "Ang. Momentum  J").Text = $"{AstronomicalUnits.FormatScientificMath(star.AngularMomentumCgs, 2)} g\u00b7cm^2/s";
-		}
-		string lifeStr = star.MsLifetimeGyr > 500.0 ? ">500 Gyr" : $"{star.MsLifetimeGyr:F3} Gyr";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Age / t_{MS}").Text = $"{star.AgeGyr:F3} / {lifeStr}";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Metallicity  [Fe/H]").Text = $"{star.MetallicityFeH:+0.00;-0.00} dex";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Alpha Ratio  [\u03b1/Fe]").Text = $"{star.AlphaOverFe:+0.00;-0.00} dex";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Birth Dust  T_d").Text = $"{star.BirthDustTempK:F1} K";
-		if (hostNebula.HasValue)
-		{
-			ExponentialTheme.AddKeyValueRow(_objRowsBox, "Host Nebula").Text = hostNebula.Value.Name;
-		}
-		SetObjectPanelWidth(star.State == StellarEvolutionState.BlackHole
-			? ExponentialTheme.DefaultPanelWidth
-			: ExponentialTheme.StarPanelWidth);
-		_starDiagrams?.SetStar(star);
-		if (_objDiagramsSep != null) _objDiagramsSep.Visible = true;
-		UpdateObjectScrollHeight(hasDiagrams: true);
-		_hasActiveObjectSelection = true;
-		_currentObjectSidebarTitle = _objNameLabel!.Text;
-		if (_sidebar != null && _sidebar.IsMinimized(ObjectPanelSidebarId))
-		{
-			_sidebar.UpdateMinimizedTitle(ObjectPanelSidebarId, _currentObjectSidebarTitle);
-		}
-		else
-		{
-			_objectPanel.Visible = true;
-		}
-	}
 
-	private void OnNebulaSelected(GalacticNebula nebula)
-	{
-		if (_objectPanel == null || _objRowsBox == null)
+		if (_uiLayer == null || !IsInstanceValid(_uiLayer))
 			return;
 
-		_objTypeLabel!.Text = GalacticIsmModel.GetNebulaTypeDisplayName(nebula.Type).ToUpperInvariant();
-		_objNameLabel!.Text = nebula.Name;
-		_objHeroLabel!.Text = $"M = {AstronomicalUnits.FormatSolarMassMath(nebula.MassSolar, 2)}";
-		_objSubLabel!.Text = $"T_d = {nebula.DustTempK:F1} K  \u00b7  U = {nebula.RadiationFieldU:F1} G_0";
+		var win = new ObjectInspectionWindow(windowId);
+		_uiLayer.AddChild(win);
 
-		ClearObjRows();
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Radius  R").Text = $"{nebula.RadiusKpc * 1000.0:F0} pc";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Age").Text = nebula.AgeGyr < 0.01
-			? $"{nebula.AgeGyr * 1000.0:F2} Myr"
-			: $"{nebula.AgeGyr:F2} Gyr";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Metallicity  [Fe/H]").Text = $"{nebula.MetallicityFeH:+0.00;-0.00} dex";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Alpha Ratio  [\u03b1/Fe]").Text = $"{nebula.AlphaOverFe:+0.00;-0.00} dex";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "IMF Turnover  m_c").Text = $"{nebula.ImfTurnoverMassSolar:F2} M_\u2609";
-		SetObjectPanelWidth(ExponentialTheme.DefaultPanelWidth);
-		_starDiagrams?.Clear();
-		if (_objDiagramsSep != null) _objDiagramsSep.Visible = false;
-		UpdateObjectScrollHeight(hasDiagrams: false);
-		_hasActiveObjectSelection = true;
-		_currentObjectSidebarTitle = nebula.Name;
-		if (_sidebar != null && _sidebar.IsMinimized(ObjectPanelSidebarId))
-		{
-			_sidebar.UpdateMinimizedTitle(ObjectPanelSidebarId, _currentObjectSidebarTitle);
-		}
-		else
-		{
-			_objectPanel.Visible = true;
-		}
+		int step = _objectWindowCascadeIndex++ % 6;
+		Vector2 cascade = new(step * 22.0f, step * 22.0f);
+		win.ConfigureInitialPlacement(
+			FloatingWindowPanel.DockPreset.TopLeft,
+			ExponentialTheme.DefaultPanelWidth,
+			height: 420.0f,
+			cascadeOffset: cascade
+		);
+		win.GoToRequested += OnObjectWindowGoToRequested;
+		win.MinimizeRequested += OnObjectWindowMinimizeRequested;
+		win.CloseRequested += OnObjectWindowCloseRequested;
+
+		populate(win);
+		_objectWindows[windowId] = win;
+		_sidebar?.RegisterWindow(windowId, win.WindowTitle, win, category: win.WindowCategory, onGoTo: onGoTo);
+		win.FocusWindow();
 	}
+
+	private void OnStarSelected(StarStats star, GalacticNebula? hostNebula) =>
+		OpenOrFocusObjectWindow($"star:{star.Seed:X16}", w => w.PopulateStar(star, hostNebula), () => GoToStar(star));
+
+	private void OnNebulaSelected(GalacticNebula nebula) =>
+		OpenOrFocusObjectWindow($"nebula:{nebula.Seed:X16}", w => w.PopulateNebula(nebula), () => GoToNebula(nebula));
 
 	private void FocusCentralSmbh()
 	{
 		if (_starManager == null || !_starManager.HasCentralSmbh)
 			return;
 
-		float standoff = MathF.Max(_starManager.SmbhVisualRadiusDisplay * 4.2f, MinDistance * 4.0f);
-		FocusOnTarget(_starManager.SmbhWorldPos, standoff);
+		GoToSmbh();
 		_starManager.SelectCentralSmbh();
 	}
 
-	private void OnSmbhSelected(SmbhStats smbh)
+	private void OnSmbhSelected(SmbhStats smbh) =>
+		OpenOrFocusObjectWindow($"smbh:{smbh.Seed:X16}", w => w.PopulateSmbh(smbh), GoToSmbh);
+
+	private void GoToStar(StarStats star)
 	{
-		if (_objectPanel == null || _objRowsBox == null)
+		if (_starManager == null || !IsInstanceValid(_starManager))
 			return;
 
-		_objTypeLabel!.Text = smbh.Classification.ToUpperInvariant();
-		_objNameLabel!.Text = smbh.Name;
-		_objHeroLabel!.Text = $"M_{{BH}} = {AstronomicalUnits.FormatSolarMassMath(smbh.MassSolar, 2)}";
-		_objSubLabel!.Text = $"a_* = {smbh.SpinAStar:F3}  \u00b7  R_s = {SupermassiveBlackHoleModel.FormatRelativisticRadius(smbh.SchwarzschildRadiusKm)}";
+		Vector3 wp = _starManager.FocusStar(star);
+		float standoff = MathF.Max(_starManager.CurrentRenderRadiusDisplay * 0.30f, MinDistance * 4.0f);
+		FocusOnTarget(wp, standoff);
+	}
 
-		ClearObjRows();
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Accretion Regime").Text = SupermassiveBlackHoleModel.GetRegimeDisplayName(smbh.Regime);
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Event Horizon  r_+").Text = SupermassiveBlackHoleModel.FormatRelativisticRadius(smbh.EventHorizonRadiusKm);
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Ang. Momentum  J").Text = $"{AstronomicalUnits.FormatScientificMath(smbh.AngularMomentumCgs, 2)} g\u00b7cm^2/s";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "ISCO Radius  R_{ISCO}").Text = $"{smbh.IscoRadiusRg:F2} r_g ({SupermassiveBlackHoleModel.FormatRelativisticRadius(smbh.IscoRadiusKm)})";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Shadow Rad.  R_{sh}").Text = SupermassiveBlackHoleModel.FormatRelativisticRadius(smbh.ShadowRadiusKm);
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Rad. Efficiency  \u03b7").Text = $"{smbh.RadiativeEfficiency * 100.0:F1}%";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Eddington Lum.  L_{Edd}").Text = $"{AstronomicalUnits.FormatScientificMath(smbh.EddingtonLuminosityErgS, 2)} erg/s";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Bol. Lum.  L_{bol}").Text = $"{AstronomicalUnits.FormatScientificMath(smbh.BolometricLuminosityErgS, 2)} erg/s";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Eddington Ratio  \u03bb_{Edd}").Text = AstronomicalUnits.FormatScientificMath(smbh.EddingtonRatio, 2);
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Accretion Rate  M\u0307").Text = $"{AstronomicalUnits.FormatScientificMath(smbh.AccretionRateSolarPerYr, 2)} M_\u2609/yr";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Peak Disk Temp.  T_{pk}").Text = smbh.PeakDiskTempK >= 100_000.0
-			? $"{AstronomicalUnits.FormatScientificMath(smbh.PeakDiskTempK, 2)} K"
-			: $"{smbh.PeakDiskTempK:N0} K";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Influence Rad.  R_{infl}").Text = $"{smbh.SphereOfInfluencePc:F2} pc (\u03c3={smbh.BulgeVelocityDispersionKmS:F0} km/s)";
-		ExponentialTheme.AddKeyValueRow(_objRowsBox, "Relativistic Jet").Text = smbh.HasRelativisticJet ? "Active (Blandford\u2013Znajek)" : "None / Dormant";
+	private void GoToNebula(GalacticNebula nebula)
+	{
+		if (_starManager == null || !IsInstanceValid(_starManager))
+			return;
 
-		SetObjectPanelWidth(ExponentialTheme.DefaultPanelWidth);
-		_starDiagrams?.SetSmbh(smbh);
-		if (_objDiagramsSep != null) _objDiagramsSep.Visible = true;
-		UpdateObjectScrollHeight(hasDiagrams: true);
-		_hasActiveObjectSelection = true;
-		_currentObjectSidebarTitle = smbh.Name;
-		if (_sidebar != null && _sidebar.IsMinimized(ObjectPanelSidebarId))
+		Vector3 wp = _starManager.FocusNebula(nebula);
+		float nebRad = _starManager.GetNebulaVisualRadiusDisplay(nebula);
+		float standoff = Math.Clamp(MathF.Max(nebRad * 2.5f, 0.25f), MinDistance * 4.0f, 6.0f);
+		FocusOnTarget(wp, standoff);
+	}
+
+	private void GoToSmbh()
+	{
+		if (_starManager == null || !IsInstanceValid(_starManager) || !_starManager.HasCentralSmbh)
+			return;
+
+		float standoff = MathF.Max(_starManager.SmbhVisualRadiusDisplay * 4.2f, MinDistance * 4.0f);
+		FocusOnTarget(_starManager.SmbhWorldPos, standoff);
+	}
+
+	private void ResetCameraToGalaxyOverview()
+	{
+		_pivot = Vector3.Zero;
+		Basis startBasis = Basis.FromEuler(new Vector3(DefaultPitch, DefaultYaw, 0.0f), EulerOrder.Yxz);
+		_targetCameraPos = startBasis * new Vector3(0.0f, 0.0f, DefaultDistance);
+		_isMovingToTarget = true;
+		_targetYaw = DefaultYaw;
+		_targetPitch = DefaultPitch;
+		_isFocusingTarget = true;
+		_isZoomingToTarget = false;
+	}
+
+	private void OnObjectWindowGoToRequested(ObjectInspectionWindow win)
+	{
+		if (IsInstanceValid(win) && _objectWindowGoToActions.TryGetValue(win.WindowId, out Action? action))
 		{
-			_sidebar.UpdateMinimizedTitle(ObjectPanelSidebarId, _currentObjectSidebarTitle);
+			action();
 		}
-		else
+	}
+
+	private void OnObjectWindowMinimizeRequested(ObjectInspectionWindow win)
+	{
+		if (_sidebar != null && IsInstanceValid(win))
 		{
-			_objectPanel.Visible = true;
+			_objectWindowGoToActions.TryGetValue(win.WindowId, out Action? onGoTo);
+			_sidebar.MinimizePanel(win.WindowId, win.WindowTitle, win, category: win.WindowCategory, onGoTo: onGoTo);
 		}
+	}
+
+	private void OnObjectWindowCloseRequested(ObjectInspectionWindow win)
+	{
+		_sidebar?.UnregisterWindow(win.WindowId);
+		_objectWindows.Remove(win.WindowId);
+		_objectWindowGoToActions.Remove(win.WindowId);
+		if (IsInstanceValid(win))
+		{
+			win.GoToRequested -= OnObjectWindowGoToRequested;
+			win.MinimizeRequested -= OnObjectWindowMinimizeRequested;
+			win.CloseRequested -= OnObjectWindowCloseRequested;
+			win.QueueFree();
+		}
+	}
+
+	private ObjectInspectionWindow? GetFrontmostVisibleObjectWindow()
+	{
+		ObjectInspectionWindow? topWin = null;
+		int topIndex = -1;
+		foreach (ObjectInspectionWindow win in _objectWindows.Values)
+		{
+			if (!IsInstanceValid(win) || !win.Visible)
+				continue;
+			int idx = win.GetIndex();
+			if (idx > topIndex)
+			{
+				topIndex = idx;
+				topWin = win;
+			}
+		}
+		return topWin;
 	}
 
 	private void MinimizeGalaxyHud()
 	{
 		if (_sidebar != null && _galaxyPanel != null)
 		{
-			_sidebar.MinimizePanel(GalaxyHudSidebarId, _snapshot.Name, _galaxyPanel);
-		}
-	}
-
-	private void MinimizeObjectPanel()
-	{
-		if (_sidebar != null && _objectPanel != null)
-		{
-			_sidebar.MinimizePanel(ObjectPanelSidebarId, _currentObjectSidebarTitle, _objectPanel);
+			_sidebar.MinimizePanel(
+				GalaxyHudSidebarId,
+				_snapshot.Name,
+				_galaxyPanel,
+				category: SidebarWindowCategory.Galaxy,
+				onGoTo: ResetCameraToGalaxyOverview
+			);
 		}
 	}
 
@@ -813,6 +713,8 @@ public partial class GalaxyViewController : Node3D
 		else
 		{
 			_starSearchPanel.Visible = true;
+			_sidebar?.RegisterWindow(SearchPanelSidebarId, "Star Search", _starSearchPanel, category: SidebarWindowCategory.Tools);
+			_starSearchPanel.FocusWindow();
 		}
 		if (_starManager != null && IsInstanceValid(_starManager))
 		{
@@ -828,13 +730,13 @@ public partial class GalaxyViewController : Node3D
 	{
 		if (_sidebar != null && _starSearchPanel != null)
 		{
-			_sidebar.MinimizePanel(SearchPanelSidebarId, "Star Search", _starSearchPanel);
+			_sidebar.MinimizePanel(SearchPanelSidebarId, "Star Search", _starSearchPanel, category: SidebarWindowCategory.Tools);
 		}
 	}
 
 	private void CloseSearchPanel()
 	{
-		_sidebar?.RemoveMinimized(SearchPanelSidebarId);
+		_sidebar?.UnregisterWindow(SearchPanelSidebarId);
 		if (_starSearchPanel != null)
 		{
 			_starSearchPanel.Visible = false;
@@ -866,18 +768,6 @@ public partial class GalaxyViewController : Node3D
 		else
 		{
 			_starManager.SetStarFilter(null, _camera, isolateIn3D: false);
-		}
-	}
-
-	private void HideObjectPanel()
-	{
-		_hasActiveObjectSelection = false;
-		_starDiagrams?.Clear();
-		if (_objDiagramsSep != null) _objDiagramsSep.Visible = false;
-		_sidebar?.RemoveMinimized(ObjectPanelSidebarId);
-		if (_objectPanel != null)
-		{
-			_objectPanel.Visible = false;
 		}
 	}
 
@@ -1207,11 +1097,9 @@ public partial class GalaxyViewController : Node3D
 					{
 						_sidebar.RestoreAll();
 					}
-					else
+					else if (_sidebar.HasVisiblePanels)
 					{
-						if (_galaxyPanel != null && _galaxyPanel.Visible) MinimizeGalaxyHud();
-						if (_objectPanel != null && _objectPanel.Visible) MinimizeObjectPanel();
-						if (_starSearchPanel != null && _starSearchPanel.Visible) MinimizeSearchPanel();
+						_sidebar.MinimizeAll();
 					}
 				}
 				GetViewport()?.SetInputAsHandled();
@@ -1220,9 +1108,10 @@ public partial class GalaxyViewController : Node3D
 			if (keyEvent.Keycode == Key.Escape)
 			{
 				GetViewport()?.SetInputAsHandled();
-				if (_hasActiveObjectSelection)
+				ObjectInspectionWindow? topWin = GetFrontmostVisibleObjectWindow();
+				if (topWin != null)
 				{
-					HideObjectPanel();
+					OnObjectWindowCloseRequested(topWin);
 				}
 				else
 				{
@@ -1238,14 +1127,7 @@ public partial class GalaxyViewController : Node3D
 			}
 			if (keyEvent.Keycode == Key.R)
 			{
-				_pivot = Vector3.Zero;
-				Basis startBasis = Basis.FromEuler(new Vector3(DefaultPitch, DefaultYaw, 0.0f), EulerOrder.Yxz);
-				_targetCameraPos = startBasis * new Vector3(0.0f, 0.0f, DefaultDistance);
-				_isMovingToTarget = true;
-				_targetYaw = DefaultYaw;
-				_targetPitch = DefaultPitch;
-				_isFocusingTarget = true;
-				_isZoomingToTarget = false;
+				ResetCameraToGalaxyOverview();
 				GetViewport().SetInputAsHandled();
 				return;
 			}

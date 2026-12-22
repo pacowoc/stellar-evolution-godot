@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Godot;
 using StellarEvolution.UI.Utils;
 using StellarEvolution.UniverseMap;
@@ -11,11 +12,12 @@ namespace StellarEvolution.UI;
 /// metadata for the currently selected <see cref="GalaxyCluster"/> or member
 /// <see cref="Galaxy"/>. All visual styling is sourced from <see cref="ExponentialTheme"/>.
 /// </summary>
-public partial class ClusterInfoPanel : PanelContainer
+public partial class ClusterInfoPanel : FloatingWindowPanel
 {
     [Export] private GalaxyClusterChunkManager? _chunkManager;
     [Export] private GalaxyDotFieldManager? _galaxyManager;
 
+    private Button _goButton = null!;
     private Label _classLabel = null!;
     private Label _nameLabel = null!;
     private Label _distanceHeroLabel = null!;
@@ -51,32 +53,35 @@ public partial class ClusterInfoPanel : PanelContainer
     private Galaxy? _selectedGalaxy;
     private Tween? _activeTween;
     private UiSidebar? _sidebar;
-    private const string SidebarId = "cluster_info";
 
-    private bool _isDragging;
-    private Vector2 _dragOffset = Vector2.Zero;
+    private bool _isChildWindow;
+    private string _windowId = "";
+    private ClusterInfoPanel? _coordinator;
+    private readonly Dictionary<string, ClusterInfoPanel> _windows = [];
+    private int _cascadeIndex;
+
     private float _restPositionY;
     private bool _hasRestPositionY;
     private bool _galaxyManagerConnected;
 
+    public string WindowId => _windowId;
+
     public override void _Ready()
     {
-        BuildLayout();
+        if (_isChildWindow)
+        {
+            BuildLayout();
+            MinWindowSize = new Vector2(ExponentialTheme.MinPanelWidth, 200.0f);
+            base._Ready();
+            WindowInteractionStarted += KillTween;
+            WindowMovedOrResized += OnWindowMovedOrResized;
+            return;
+        }
 
-        // Top-right anchoring with fixed width
-        AnchorLeft = 1.0f;
-        AnchorRight = 1.0f;
-        AnchorTop = 0.0f;
-        AnchorBottom = 0.0f;
-        OffsetLeft = -(ExponentialTheme.DefaultPanelWidth + ExponentialTheme.DefaultPanelMargin);
-        OffsetRight = -ExponentialTheme.DefaultPanelMargin;
-        OffsetTop = ExponentialTheme.DefaultPanelMargin;
-        OffsetBottom = ExponentialTheme.DefaultPanelMargin;
-        CustomMinimumSize = new Vector2(ExponentialTheme.DefaultPanelWidth, 0.0f);
-
-        MouseFilter = MouseFilterEnum.Stop;
-        FocusMode = FocusModeEnum.None;
+        // Scene-placed node acts purely as coordinator spawning independent child windows.
         Visible = false;
+        MouseFilter = MouseFilterEnum.Ignore;
+        FocusMode = FocusModeEnum.None;
 
         _sidebar = new UiSidebar { Name = "ClusterUiSidebar" };
         GetParent()?.CallDeferred(Node.MethodName.AddChild, _sidebar);
@@ -123,16 +128,22 @@ public partial class ClusterInfoPanel : PanelContainer
         if (_galaxyManager == null || !IsInstanceValid(_galaxyManager))
             return false;
 
-        _galaxyManager.ClusterInspectionEntered += OnClusterInspectionEntered;
-        _galaxyManager.ClusterInspectionExited += OnClusterInspectionExited;
         _galaxyManager.GalaxySelected += ShowGalaxy;
-        _galaxyManager.GalaxyDeselected += OnGalaxyDeselected;
         _galaxyManagerConnected = true;
         return true;
     }
 
     public override void _ExitTree()
     {
+        if (_isChildWindow)
+        {
+            WindowInteractionStarted -= KillTween;
+            WindowMovedOrResized -= OnWindowMovedOrResized;
+            KillTween();
+            base._ExitTree();
+            return;
+        }
+
         if (_chunkManager != null && IsInstanceValid(_chunkManager))
         {
             _chunkManager.ClusterSelected -= ShowCluster;
@@ -141,21 +152,29 @@ public partial class ClusterInfoPanel : PanelContainer
 
         if (_galaxyManagerConnected && _galaxyManager != null && IsInstanceValid(_galaxyManager))
         {
-            _galaxyManager.ClusterInspectionEntered -= OnClusterInspectionEntered;
-            _galaxyManager.ClusterInspectionExited -= OnClusterInspectionExited;
             _galaxyManager.GalaxySelected -= ShowGalaxy;
-            _galaxyManager.GalaxyDeselected -= OnGalaxyDeselected;
             _galaxyManagerConnected = false;
         }
 
+        _windows.Clear();
         KillTween();
+    }
+
+    private void OnWindowMovedOrResized()
+    {
+        _restPositionY = Position.Y;
+        _hasRestPositionY = true;
     }
 
     public override void _Process(double delta)
     {
-        if (!_galaxyManagerConnected)
+        if (!_isChildWindow)
         {
-            TryConnectGalaxyManager();
+            if (!_galaxyManagerConnected)
+            {
+                TryConnectGalaxyManager();
+            }
+            return;
         }
 
         if (Visible && (_selectedGalaxy != null || _selectedCluster != null))
@@ -166,125 +185,298 @@ public partial class ClusterInfoPanel : PanelContainer
 
     public override void _UnhandledInput(InputEvent @event)
     {
+        if (_isChildWindow)
+            return;
+
         if (@event is not InputEventKey keyEvent || !keyEvent.Pressed || keyEvent.Echo)
             return;
 
-        bool isMinimized = _sidebar != null && _sidebar.IsMinimized(SidebarId);
-        if (keyEvent.Keycode == Key.H && (_selectedCluster != null || _selectedGalaxy != null))
+        if (keyEvent.Keycode == Key.H)
         {
-            if (isMinimized)
+            if (_sidebar != null)
             {
-                _sidebar!.RestorePanel(SidebarId);
+                if (_sidebar.HasMinimizedPanels)
+                {
+                    _sidebar.RestoreAll();
+                    GetViewport().SetInputAsHandled();
+                }
+                else if (_sidebar.HasVisiblePanels)
+                {
+                    _sidebar.MinimizeAll();
+                    GetViewport().SetInputAsHandled();
+                }
             }
-            else if (Visible)
-            {
-                MinimizeToSidebar();
-            }
+            return;
+        }
+
+        if (keyEvent.Keycode == Key.Backspace &&
+            _galaxyManager != null &&
+            IsInstanceValid(_galaxyManager) &&
+            _galaxyManager.SelectedGalaxy != null)
+        {
+            _galaxyManager.ClearGalaxySelection();
             GetViewport().SetInputAsHandled();
             return;
         }
 
-        if (!Visible && !isMinimized)
-            return;
-
-        if (keyEvent.Keycode == Key.Backspace && _selectedGalaxy != null)
+        if (keyEvent.Keycode == Key.Escape)
         {
-            if (_galaxyManager != null && IsInstanceValid(_galaxyManager))
+            ClusterInfoPanel? topWin = GetFrontmostVisibleWindow();
+            if (topWin != null)
+            {
+                topWin.HidePanel();
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+
+            if (_galaxyManager != null && IsInstanceValid(_galaxyManager) && _galaxyManager.SelectedGalaxy != null)
             {
                 _galaxyManager.ClearGalaxySelection();
+                GetViewport().SetInputAsHandled();
+                return;
             }
-            else
+
+            if (_chunkManager != null && IsInstanceValid(_chunkManager) && _chunkManager.SelectedCluster != null)
             {
-                OnGalaxyDeselected();
+                if (_galaxyManager != null && IsInstanceValid(_galaxyManager) && _galaxyManager.IsInspectingCluster)
+                {
+                    _galaxyManager.ExitClusterInspection();
+                }
+                _chunkManager.ClearSelection();
+                GetViewport().SetInputAsHandled();
             }
-            GetViewport().SetInputAsHandled();
-        }
-        else if (keyEvent.Keycode == Key.Escape)
-        {
-            HidePanel();
-            GetViewport().SetInputAsHandled();
         }
     }
 
     public void ShowCluster(GalaxyCluster cluster)
     {
-        _selectedCluster = cluster;
-        _selectedGalaxy = null;
-        PopulateClusterFields(cluster);
-        if (_sidebar != null && _sidebar.IsMinimized(SidebarId))
+        if (_isChildWindow)
         {
-            _sidebar.UpdateMinimizedTitle(SidebarId, GetSidebarTitle());
-        }
-        else
-        {
+            _selectedCluster = cluster;
+            _selectedGalaxy = null;
+            PopulateClusterFields(cluster);
             AnimateOpenOrPulse();
+            FocusWindow();
+            return;
         }
+
+        OpenOrFocusWindow(
+            $"cluster:{cluster.Seed:X16}",
+            win => win.PopulateClusterFields(cluster),
+            cluster,
+            galaxy: null
+        );
     }
 
     public void ShowGalaxy(Galaxy galaxy)
     {
-        _selectedCluster = galaxy.MotherCluster;
-        _selectedGalaxy = galaxy;
-        PopulateGalaxyFields(galaxy);
-        if (_sidebar != null && _sidebar.IsMinimized(SidebarId))
+        if (_isChildWindow)
         {
-            _sidebar.UpdateMinimizedTitle(SidebarId, GetSidebarTitle());
-        }
-        else
-        {
+            _selectedCluster = galaxy.MotherCluster;
+            _selectedGalaxy = galaxy;
+            PopulateGalaxyFields(galaxy);
             AnimateOpenOrPulse();
+            FocusWindow();
+            return;
         }
+
+        OpenOrFocusWindow(
+            $"galaxy:{galaxy.Seed:X16}",
+            win => win.PopulateGalaxyFields(galaxy),
+            galaxy.MotherCluster,
+            galaxy
+        );
+    }
+
+    private void OpenOrFocusWindow(
+        string windowId,
+        Action<ClusterInfoPanel> populate,
+        GalaxyCluster cluster,
+        Galaxy? galaxy)
+    {
+        if (_windows.TryGetValue(windowId, out ClusterInfoPanel? existing) && IsInstanceValid(existing))
+        {
+            if (_sidebar != null && _sidebar.IsMinimized(windowId))
+            {
+                _sidebar.RestorePanel(windowId);
+            }
+            else
+            {
+                existing.AnimateOpenOrPulse();
+                existing.FocusWindow();
+            }
+            return;
+        }
+
+        Node? parent = GetParent();
+        if (parent == null)
+            return;
+
+        if (_sidebar == null || !IsInstanceValid(_sidebar))
+        {
+            _sidebar = new UiSidebar { Name = "ClusterUiSidebar" };
+            parent.AddChild(_sidebar);
+        }
+
+        var win = new ClusterInfoPanel
+        {
+            Name = $"ClusterWindow_{windowId.Replace(':', '_')}",
+            _isChildWindow = true,
+            _windowId = windowId,
+            _coordinator = this,
+            _sidebar = _sidebar,
+            _chunkManager = _chunkManager,
+            _galaxyManager = _galaxyManager,
+            _selectedCluster = cluster,
+            _selectedGalaxy = galaxy,
+            Visible = false
+        };
+        parent.AddChild(win);
+
+        populate(win);
+        _sidebar.RegisterWindow(
+            windowId,
+            win.GetSidebarTitle(),
+            win,
+            onRestored: win.OnRestoredFromSidebar,
+            category: win.GetSidebarCategory(),
+            onGoTo: win.GoToObject
+        );
+
+        int step = _cascadeIndex++ % 6;
+        Vector2 cascade = new(-step * 22.0f, step * 22.0f);
+        win.ConfigureInitialPlacement(
+            DockPreset.TopRight,
+            ExponentialTheme.DefaultPanelWidth,
+            height: 420.0f,
+            cascadeOffset: cascade
+        );
+        _windows[windowId] = win;
+        win.AnimateOpenOrPulse();
+        win.FocusWindow();
+    }
+
+    private ClusterInfoPanel? GetFrontmostVisibleWindow()
+    {
+        ClusterInfoPanel? topWin = null;
+        int topIndex = -1;
+        foreach (ClusterInfoPanel win in _windows.Values)
+        {
+            if (!IsInstanceValid(win) || !win.Visible)
+                continue;
+            int idx = win.GetIndex();
+            if (idx > topIndex)
+            {
+                topIndex = idx;
+                topWin = win;
+            }
+        }
+        return topWin;
     }
 
     private string GetSidebarTitle() =>
         _selectedGalaxy != null ? _selectedGalaxy.Name : (_selectedCluster?.Name ?? "Cluster Info");
 
+    private SidebarWindowCategory GetSidebarCategory() =>
+        _selectedGalaxy != null ? SidebarWindowCategory.Galaxies : SidebarWindowCategory.Clusters;
+
+    private void OnRestoredFromSidebar()
+    {
+        Color mod = Modulate;
+        mod.A = 1.0f;
+        Modulate = mod;
+        UpdateCameraDistance();
+    }
+
+    public void GoToObject()
+    {
+        if (_selectedGalaxy != null)
+        {
+            if (_galaxyManager != null && IsInstanceValid(_galaxyManager))
+            {
+                _galaxyManager.FocusGalaxy(_selectedGalaxy);
+            }
+            else if (_chunkManager?.TargetCamera is OrbitCamera cam && IsInstanceValid(cam))
+            {
+                Vector3 wp = _chunkManager.ToGlobal(_selectedGalaxy.GetWorldPosition(_chunkManager.ChunkSize));
+                cam.FocusOn(wp, 0.0f, distanceMultiplierOverride: 8.0f, minDistanceOverride: 0.02f, allowTargetZoom: false);
+            }
+        }
+        else if (_selectedCluster != null)
+        {
+            if (_galaxyManager != null && IsInstanceValid(_galaxyManager))
+            {
+                _galaxyManager.EnterClusterInspection(_selectedCluster, focusCamera: true);
+            }
+            else if (_chunkManager?.TargetCamera is OrbitCamera cam && IsInstanceValid(cam))
+            {
+                Vector3 wp = _chunkManager.ToGlobal(_selectedCluster.GetWorldPosition(_chunkManager.ChunkSize));
+                float worldExtent = (_selectedCluster.Radius * Mathf.Max(1.0f, _selectedCluster.Elongation))
+                                    / Mathf.Max(_chunkManager.RegionSize, 0.0001f);
+                cam.FocusOn(wp, worldExtent);
+            }
+        }
+    }
+
     public void MinimizeToSidebar()
     {
-        if (_sidebar == null)
+        if (!_isChildWindow || _sidebar == null)
             return;
 
         KillTween();
-        _isDragging = false;
         _sidebar.MinimizePanel(
-            SidebarId,
+            _windowId,
             GetSidebarTitle(),
             this,
-            onRestored: () =>
-            {
-                Color mod = Modulate;
-                mod.A = 1.0f;
-                Modulate = mod;
-                UpdateCameraDistance();
-            }
+            onRestored: OnRestoredFromSidebar,
+            category: GetSidebarCategory(),
+            onGoTo: GoToObject
         );
     }
 
     public void HidePanel()
     {
-        bool isMinimized = _sidebar != null && _sidebar.IsMinimized(SidebarId);
+        if (!_isChildWindow)
+        {
+            CloseAllWindows();
+            return;
+        }
+
+        bool isMinimized = _sidebar != null && _sidebar.IsMinimized(_windowId);
         if (!Visible && !isMinimized)
             return;
 
         KillTween();
-        _isDragging = false;
-        _sidebar?.RemoveMinimized(SidebarId);
+        _coordinator?._windows.Remove(_windowId);
+        _sidebar?.UnregisterWindow(_windowId);
 
-        if (_galaxyManager != null && IsInstanceValid(_galaxyManager) && _galaxyManager.IsInspectingCluster)
+        if (_selectedGalaxy != null &&
+            _galaxyManager != null &&
+            IsInstanceValid(_galaxyManager) &&
+            _galaxyManager.SelectedGalaxy?.Seed == _selectedGalaxy.Seed)
         {
-            _galaxyManager.ExitClusterInspection();
+            _galaxyManager.ClearGalaxySelection();
         }
-
-        if (_chunkManager != null && IsInstanceValid(_chunkManager))
+        else if (_selectedGalaxy == null &&
+                 _selectedCluster != null &&
+                 _chunkManager != null &&
+                 IsInstanceValid(_chunkManager) &&
+                 _chunkManager.SelectedCluster?.Seed == _selectedCluster.Seed)
         {
+            if (_galaxyManager != null &&
+                IsInstanceValid(_galaxyManager) &&
+                _galaxyManager.IsInspectingCluster &&
+                _galaxyManager.InspectedCluster?.Seed == _selectedCluster.Seed)
+            {
+                _galaxyManager.ExitClusterInspection();
+            }
             _chunkManager.ClearSelection();
         }
 
         if (isMinimized)
         {
             Visible = false;
-            _selectedCluster = null;
-            _selectedGalaxy = null;
+            QueueFree();
             return;
         }
 
@@ -295,45 +487,24 @@ public partial class ClusterInfoPanel : PanelContainer
         _activeTween.TweenCallback(Callable.From(() =>
         {
             Visible = false;
-            _selectedCluster = null;
-            _selectedGalaxy = null;
-            if (_hasRestPositionY)
-            {
-                Vector2 pos = Position;
-                pos.Y = _restPositionY;
-                Position = pos;
-            }
+            QueueFree();
         }));
     }
 
-    private void OnClusterInspectionEntered(GalaxyCluster cluster)
+    private void CloseAllWindows()
     {
-        if (_selectedGalaxy == null)
-        {
-            _selectedCluster = cluster;
-            UpdateFooterText();
-        }
-    }
+        ClusterInfoPanel[] snapshot = [.. _windows.Values];
+        _windows.Clear();
+        _cascadeIndex = 0;
 
-    private void OnClusterInspectionExited()
-    {
-        _selectedGalaxy = null;
-        if (_selectedCluster != null && Visible)
+        foreach (ClusterInfoPanel win in snapshot)
         {
-            PopulateClusterFields(_selectedCluster);
-        }
-        else
-        {
-            UpdateFooterText();
-        }
-    }
-
-    private void OnGalaxyDeselected()
-    {
-        _selectedGalaxy = null;
-        if (_selectedCluster != null && Visible)
-        {
-            PopulateClusterFields(_selectedCluster);
+            if (!IsInstanceValid(win))
+                continue;
+            win.KillTween();
+            _sidebar?.UnregisterWindow(win._windowId);
+            win.Visible = false;
+            win.QueueFree();
         }
     }
 
@@ -366,7 +537,7 @@ public partial class ClusterInfoPanel : PanelContainer
         }
         else
         {
-            if (_hasRestPositionY && !_isDragging)
+            if (_hasRestPositionY && !IsDraggingWindow && !IsResizingWindow)
             {
                 Vector2 pos = Position;
                 pos.Y = _restPositionY;
@@ -395,15 +566,7 @@ public partial class ClusterInfoPanel : PanelContainer
 
     private void OnGenerationContextChanged(GenerationContext context)
     {
-        if (Visible)
-        {
-            HidePanel();
-        }
-        else
-        {
-            _selectedCluster = null;
-            _selectedGalaxy = null;
-        }
+        CloseAllWindows();
     }
 
     private void PopulateClusterFields(GalaxyCluster cluster)
@@ -423,6 +586,7 @@ public partial class ClusterInfoPanel : PanelContainer
 
         _classLabel.Text = $"{p.Classification}  \u00b7  {p.DynamicalState}";
         _nameLabel.Text = cluster.Name;
+        if (_goButton != null) _goButton.TooltipText = $"Go to {cluster.Name}";
         _signatureLabel.Text =
             $"M = {AstronomicalUnits.FormatSolarMassMath(p.MassSolar, 2)}  \u00b7  t = {p.AgeGyr:F2} Gyr  \u00b7  Z = {p.MetallicitySolar:F2} Z_\u2609";
         _idLabel.Text = $"id = 0x{cluster.Seed:X16}";
@@ -463,6 +627,7 @@ public partial class ClusterInfoPanel : PanelContainer
 
         _classLabel.Text = $"{galaxy.Morphology.ToUpperInvariant()}  \u00b7  {galaxy.MotherCluster.Name.ToUpperInvariant()}";
         _nameLabel.Text = galaxy.Name;
+        if (_goButton != null) _goButton.TooltipText = $"Go to {galaxy.Name}";
         _signatureLabel.Text =
             $"M_\u2605 = {AstronomicalUnits.FormatSolarMassMath(galaxy.StellarMassSolar, 2)}  \u00b7  t = {galaxy.AgeGyr:F2} Gyr  \u00b7  Z = {galaxy.MetallicitySolar:F2} Z_\u2609";
         _idLabel.Text = $"id = 0x{galaxy.Seed:X16}";
@@ -494,7 +659,7 @@ public partial class ClusterInfoPanel : PanelContainer
         }
         else
         {
-            _footerLabel.Text = "Click a galaxy  \u00b7  ESC to close  \u00b7  drag header";
+            _footerLabel.Text = "Click a galaxy  \u00b7  ESC close  \u00b7  drag header / edges";
         }
     }
 
@@ -547,20 +712,18 @@ public partial class ClusterInfoPanel : PanelContainer
 
     private void BuildLayout()
     {
-        ExponentialTheme.ApplyPanelStyle(this);
-
-        var rootVBox = new VBoxContainer();
+        var rootVBox = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill
+        };
         rootVBox.AddThemeConstantOverride("separation", ExponentialTheme.SectionSeparation);
         AddChild(rootVBox);
 
         // Header (draggable)
-        var header = new HBoxContainer
-        {
-            MouseFilter = MouseFilterEnum.Stop,
-            MouseDefaultCursorShape = CursorShape.Move
-        };
+        var header = new HBoxContainer();
         header.AddThemeConstantOverride("separation", ExponentialTheme.HeaderSeparation);
-        header.GuiInput += OnHeaderGuiInput;
+        RegisterDragHandle(header);
         rootVBox.AddChild(header);
 
         var titleBox = new VBoxContainer
@@ -593,11 +756,32 @@ public partial class ClusterInfoPanel : PanelContainer
             SizeFlagsVertical = SizeFlags.ShrinkBegin
         };
         headerButtons.AddThemeConstantOverride("separation", 2);
+        _goButton = ExponentialTheme.CreateGoButton(GoToObject, "Go to target");
+        headerButtons.AddChild(_goButton);
         headerButtons.AddChild(ExponentialTheme.CreateMinimizeButton(MinimizeToSidebar));
         headerButtons.AddChild(ExponentialTheme.CreateCloseButton(HidePanel));
         header.AddChild(headerButtons);
 
         rootVBox.AddChild(ExponentialTheme.CreateHairlineSeparator());
+
+        // Scrollable body
+        var bodyScroll = new ScrollContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
+            CustomMinimumSize = new Vector2(0.0f, 80.0f)
+        };
+        ExponentialTheme.ApplyScrollbarTheme(bodyScroll);
+        rootVBox.AddChild(bodyScroll);
+
+        var bodyContent = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill
+        };
+        bodyContent.AddThemeConstantOverride("separation", ExponentialTheme.SectionSeparation);
+        bodyScroll.AddChild(bodyContent);
 
         // Hero distance & formula inset box
         var inset = new PanelContainer
@@ -605,7 +789,7 @@ public partial class ClusterInfoPanel : PanelContainer
             MouseFilter = MouseFilterEnum.Ignore
         };
         ExponentialTheme.ApplyInsetStyle(inset);
-        rootVBox.AddChild(inset);
+        bodyContent.AddChild(inset);
 
         var insetVBox = new VBoxContainer
         {
@@ -620,6 +804,7 @@ public partial class ClusterInfoPanel : PanelContainer
             ExponentialTheme.TextPrimary,
             alignment: HorizontalAlignment.Center
         );
+        _distanceHeroLabel.ClipText = true;
         insetVBox.AddChild(_distanceHeroLabel);
 
         _distanceSubLabel = ExponentialTheme.CreateLabel(
@@ -628,6 +813,7 @@ public partial class ClusterInfoPanel : PanelContainer
             ExponentialTheme.TextSecondary,
             alignment: HorizontalAlignment.Center
         );
+        _distanceSubLabel.ClipText = true;
         insetVBox.AddChild(_distanceSubLabel);
 
         insetVBox.AddChild(ExponentialTheme.CreateHairlineSeparator());
@@ -639,6 +825,7 @@ public partial class ClusterInfoPanel : PanelContainer
             italic: true,
             alignment: HorizontalAlignment.Center
         );
+        _signatureLabel.ClipWidth = true;
         insetVBox.AddChild(_signatureLabel);
 
         _idLabel = ExponentialTheme.CreateLabel(
@@ -647,14 +834,15 @@ public partial class ClusterInfoPanel : PanelContainer
             ExponentialTheme.TextMuted,
             alignment: HorizontalAlignment.Center
         );
+        _idLabel.ClipText = true;
         insetVBox.AddChild(_idLabel);
 
-        rootVBox.AddChild(ExponentialTheme.CreateHairlineSeparator());
+        bodyContent.AddChild(ExponentialTheme.CreateHairlineSeparator());
 
         // Cluster body
         _clusterBody = new VBoxContainer();
         _clusterBody.AddThemeConstantOverride("separation", ExponentialTheme.SectionSeparation);
-        rootVBox.AddChild(_clusterBody);
+        bodyContent.AddChild(_clusterBody);
 
         var astroBox = new VBoxContainer();
         astroBox.AddThemeConstantOverride("separation", ExponentialTheme.RowSeparation);
@@ -686,7 +874,7 @@ public partial class ClusterInfoPanel : PanelContainer
             Visible = false
         };
         _galaxyBody.AddThemeConstantOverride("separation", ExponentialTheme.RowSeparation);
-        rootVBox.AddChild(_galaxyBody);
+        bodyContent.AddChild(_galaxyBody);
 
         _galaxyColorValue = ExponentialTheme.AddKeyValueRow(_galaxyBody, "Avg. Color  B\u2212V");
         _galaxyFeHValue = ExponentialTheme.AddKeyValueRow(_galaxyBody, "Iron Abund.  [Fe/H]");
@@ -699,49 +887,14 @@ public partial class ClusterInfoPanel : PanelContainer
         rootVBox.AddChild(ExponentialTheme.CreateHairlineSeparator());
 
         _footerLabel = ExponentialTheme.CreateLabel(
-            "Click a galaxy  \u00b7  ESC to close  \u00b7  drag header",
+            "Click a galaxy  \u00b7  ESC close  \u00b7  drag header / edges",
             ExponentialTheme.FontSizeCaption,
             ExponentialTheme.TextFooter,
             alignment: HorizontalAlignment.Center
         );
+        _footerLabel.MouseFilter = MouseFilterEnum.Ignore;
+        _footerLabel.ClipText = true;
+        _footerLabel.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         rootVBox.AddChild(_footerLabel);
-    }
-
-    private void OnHeaderGuiInput(InputEvent @event)
-    {
-        if (@event is InputEventMouseButton mouseButton && mouseButton.ButtonIndex == MouseButton.Left)
-        {
-            if (mouseButton.Pressed)
-            {
-                KillTween();
-                _isDragging = true;
-                _dragOffset = mouseButton.GlobalPosition - GlobalPosition;
-                AcceptEvent();
-            }
-            else
-            {
-                _isDragging = false;
-                _restPositionY = Position.Y;
-                _hasRestPositionY = true;
-            }
-        }
-        else if (@event is InputEventMouseMotion mouseMotion && _isDragging)
-        {
-            Vector2 nextPos = mouseMotion.GlobalPosition - _dragOffset;
-            Viewport? vp = GetViewport();
-            if (vp != null)
-            {
-                Vector2 vpSize = vp.GetVisibleRect().Size;
-                float maxX = Mathf.Max(0.0f, vpSize.X - Size.X);
-                float maxY = Mathf.Max(0.0f, vpSize.Y - Size.Y);
-                nextPos.X = Mathf.Clamp(nextPos.X, 0.0f, maxX);
-                nextPos.Y = Mathf.Clamp(nextPos.Y, 0.0f, maxY);
-            }
-
-            GlobalPosition = nextPos;
-            _restPositionY = Position.Y;
-            _hasRestPositionY = true;
-            AcceptEvent();
-        }
     }
 }

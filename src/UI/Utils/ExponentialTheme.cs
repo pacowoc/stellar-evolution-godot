@@ -16,6 +16,16 @@ public static class ExponentialTheme
 
     public static readonly Color PanelBackground = new(0.055f, 0.059f, 0.075f, 0.94f);
     public static readonly Color PanelBorder = new(0.32f, 0.35f, 0.42f, 0.90f);
+    public static readonly Color PanelBorderActive = new(0.46f, 0.52f, 0.64f, 0.96f);
+    public static readonly Color PanelBorderResizeHighlight = new(0.54f, 0.72f, 0.98f, 0.85f);
+    public static readonly Color PanelShadowActive = new(0.0f, 0.0f, 0.0f, 0.45f);
+    public static readonly Color PanelShadowInactive = new(0.0f, 0.0f, 0.0f, 0.24f);
+    public static readonly Color ResizeGripColor = new(0.40f, 0.44f, 0.54f, 0.60f);
+    public static readonly Color ResizeGripHoverColor = new(0.68f, 0.78f, 0.96f, 0.92f);
+    public static readonly Color ScrollbarTrack = new(0.03f, 0.035f, 0.045f, 0.45f);
+    public static readonly Color ScrollbarGrabber = new(0.30f, 0.34f, 0.42f, 0.72f);
+    public static readonly Color ScrollbarGrabberHover = new(0.44f, 0.50f, 0.62f, 0.88f);
+    public static readonly Color ScrollbarGrabberPressed = new(0.54f, 0.72f, 0.98f, 0.95f);
     public static readonly Color InsetBackground = new(0.031f, 0.035f, 0.047f, 1.0f);
     public static readonly Color InsetBorder = new(0.20f, 0.22f, 0.28f, 1.0f);
     public static readonly Color Separator = new(0.20f, 0.22f, 0.28f, 0.85f);
@@ -100,12 +110,12 @@ public static class ExponentialTheme
     // Typography sizes
     // ------------------------------------------------------------
 
-    public const int FontSizeHero = 24;
-    public const int FontSizeTitle = 22;
-    public const int FontSizeCloseButton = 16;
-    public const int FontSizeFormula = 13;
-    public const int FontSizeBody = 12;
-    public const int FontSizeCaption = 10;
+    public const int FontSizeHero = 19;
+    public const int FontSizeTitle = 17;
+    public const int FontSizeCloseButton = 14;
+    public const int FontSizeFormula = 11;
+    public const int FontSizeBody = 11;
+    public const int FontSizeCaption = 9;
 
     // ------------------------------------------------------------
     // Layout, borders & spacing metrics
@@ -116,31 +126,44 @@ public static class ExponentialTheme
     public const int InsetCornerRadius = 2;
     public const int ButtonCornerRadius = 2;
 
-    public const int PanelPaddingH = 18;
-    public const int PanelPaddingV = 12;
-    public const int InsetPaddingH = 12;
-    public const int InsetPaddingTop = 10;
-    public const int InsetPaddingBottom = 9;
+    public const int PanelShadowSizeActive = 14;
+    public const int PanelShadowSizeInactive = 7;
+    public const float ResizeBorderThickness = 8.0f;
+    public const float ResizeCornerSize = 14.0f;
+    public const float WindowSnapThreshold = 10.0f;
+    public const float WindowSnapGap = 8.0f;
+    public const float MinPanelWidth = 230.0f;
+    public const float MinPanelHeight = 170.0f;
 
-    public const int SectionSeparation = 8;
-    public const int HeaderSeparation = 8;
+    public const int PanelPaddingH = 14;
+    public const int PanelPaddingV = 10;
+    public const int InsetPaddingH = 10;
+    public const int InsetPaddingTop = 7;
+    public const int InsetPaddingBottom = 7;
+
+    public const int SectionSeparation = 6;
+    public const int HeaderSeparation = 6;
     public const int TitleSeparation = 2;
     public const int InsetSeparation = 3;
-    public const int RowSeparation = 4;
-    public const int KeyValueSeparation = 10;
+    public const int RowSeparation = 3;
+    public const int KeyValueSeparation = 8;
 
-    public const int CloseButtonSize = 26;
+    public const int CloseButtonSize = 22;
 
-    public const int SidebarPaddingH = 8;
-    public const int SidebarPaddingV = 8;
-    public const int SidebarSeparation = 6;
-    public const float SidebarMarginRight = 10.0f;
-    public const float SidebarMinTabWidth = 136.0f;
+    public const int SidebarPaddingH = 6;
+    public const int SidebarPaddingV = 6;
+    public const int SidebarSeparation = 5;
+    public const float SidebarMarginRight = 0.0f;
+    public const float SidebarDefaultWidth = 148.0f;
+    public const float SidebarMinWidth = 116.0f;
+    public const float SidebarMaxWidth = 300.0f;
+    public const float SidebarCollapsedWidth = 22.0f;
+    public const float SidebarMinTabWidth = 112.0f;
 
-    public const float DefaultPanelWidth = 384.0f;
-    public const float StarPanelWidth = 520.0f;
-    public const float SearchPanelWidth = 436.0f;
-    public const float DefaultPanelMargin = 20.0f;
+    public const float DefaultPanelWidth = 312.0f;
+    public const float StarPanelWidth = 420.0f;
+    public const float SearchPanelWidth = 356.0f;
+    public const float DefaultPanelMargin = 14.0f;
     public const float SettleOffsetY = 8.0f;
 
     // ------------------------------------------------------------
@@ -219,10 +242,10 @@ public static class ExponentialTheme
     // StyleBox builders
     // ------------------------------------------------------------
 
-    public static StyleBoxFlat CreatePanelStyleBox() => new()
+    public static StyleBoxFlat CreatePanelStyleBox(bool active = true) => new()
     {
         BgColor = PanelBackground,
-        BorderColor = PanelBorder,
+        BorderColor = active ? PanelBorderActive : PanelBorder,
         BorderWidthLeft = BorderWidth,
         BorderWidthTop = BorderWidth,
         BorderWidthRight = BorderWidth,
@@ -231,6 +254,9 @@ public static class ExponentialTheme
         CornerRadiusTopRight = PanelCornerRadius,
         CornerRadiusBottomLeft = PanelCornerRadius,
         CornerRadiusBottomRight = PanelCornerRadius,
+        ShadowSize = active ? PanelShadowSizeActive : PanelShadowSizeInactive,
+        ShadowColor = active ? PanelShadowActive : PanelShadowInactive,
+        ShadowOffset = new Vector2(0.0f, active ? 4.0f : 2.0f),
         ContentMarginLeft = PanelPaddingH,
         ContentMarginRight = PanelPaddingH,
         ContentMarginTop = PanelPaddingV,
@@ -269,18 +295,58 @@ public static class ExponentialTheme
         BgColor = PanelBackground,
         BorderColor = PanelBorder,
         BorderWidthLeft = BorderWidth,
-        BorderWidthTop = BorderWidth,
-        BorderWidthRight = BorderWidth,
-        BorderWidthBottom = BorderWidth,
-        CornerRadiusTopLeft = PanelCornerRadius,
-        CornerRadiusTopRight = PanelCornerRadius,
-        CornerRadiusBottomLeft = PanelCornerRadius,
-        CornerRadiusBottomRight = PanelCornerRadius,
+        BorderWidthTop = 0,
+        BorderWidthRight = 0,
+        BorderWidthBottom = 0,
+        CornerRadiusTopLeft = 0,
+        CornerRadiusTopRight = 0,
+        CornerRadiusBottomLeft = 0,
+        CornerRadiusBottomRight = 0,
+        ShadowSize = 10,
+        ShadowColor = PanelShadowInactive,
+        ShadowOffset = new Vector2(-2.0f, 0.0f),
         ContentMarginLeft = SidebarPaddingH,
         ContentMarginRight = SidebarPaddingH,
         ContentMarginTop = SidebarPaddingV,
         ContentMarginBottom = SidebarPaddingV
     };
+
+    private static StyleBoxFlat CreateScrollbarStyleBox(Color bgColor) => new()
+    {
+        BgColor = bgColor,
+        CornerRadiusTopLeft = 3,
+        CornerRadiusTopRight = 3,
+        CornerRadiusBottomLeft = 3,
+        CornerRadiusBottomRight = 3
+    };
+
+    public static void ApplyScrollbarTheme(ScrollContainer scroll)
+    {
+        StyleBoxFlat track = CreateScrollbarStyleBox(ScrollbarTrack);
+        StyleBoxFlat grabber = CreateScrollbarStyleBox(ScrollbarGrabber);
+        StyleBoxFlat grabberHover = CreateScrollbarStyleBox(ScrollbarGrabberHover);
+        StyleBoxFlat grabberPressed = CreateScrollbarStyleBox(ScrollbarGrabberPressed);
+
+        ScrollBar vBar = scroll.GetVScrollBar();
+        if (vBar != null)
+        {
+            vBar.CustomMinimumSize = new Vector2(6.0f, 6.0f);
+            vBar.AddThemeStyleboxOverride("scroll", track);
+            vBar.AddThemeStyleboxOverride("grabber", grabber);
+            vBar.AddThemeStyleboxOverride("grabber_highlight", grabberHover);
+            vBar.AddThemeStyleboxOverride("grabber_pressed", grabberPressed);
+        }
+
+        ScrollBar hBar = scroll.GetHScrollBar();
+        if (hBar != null)
+        {
+            hBar.CustomMinimumSize = new Vector2(6.0f, 6.0f);
+            hBar.AddThemeStyleboxOverride("scroll", track);
+            hBar.AddThemeStyleboxOverride("grabber", grabber);
+            hBar.AddThemeStyleboxOverride("grabber_highlight", grabberHover);
+            hBar.AddThemeStyleboxOverride("grabber_pressed", grabberPressed);
+        }
+    }
 
     public static StyleBoxFlat CreateSidebarTabStyleBox(Color bgColor, Color borderColor) => new()
     {
@@ -294,14 +360,14 @@ public static class ExponentialTheme
         CornerRadiusTopRight = ButtonCornerRadius,
         CornerRadiusBottomLeft = ButtonCornerRadius,
         CornerRadiusBottomRight = ButtonCornerRadius,
-        ContentMarginLeft = 10,
-        ContentMarginRight = 10,
-        ContentMarginTop = 6,
-        ContentMarginBottom = 6
+        ContentMarginLeft = 8,
+        ContentMarginRight = 8,
+        ContentMarginTop = 4,
+        ContentMarginBottom = 4
     };
 
-    public static void ApplyPanelStyle(PanelContainer panel) =>
-        panel.AddThemeStyleboxOverride("panel", CreatePanelStyleBox());
+    public static void ApplyPanelStyle(PanelContainer panel, bool active = true) =>
+        panel.AddThemeStyleboxOverride("panel", CreatePanelStyleBox(active));
 
     public static void ApplyInsetStyle(PanelContainer inset) =>
         inset.AddThemeStyleboxOverride("panel", CreateInsetStyleBox());
@@ -405,6 +471,50 @@ public static class ExponentialTheme
 
     public static Button CreateMinimizeButton(Action onPressed) =>
         CreateHeaderIconButton("\u2212", onPressed, "Minimize to sidebar");
+
+    public static Button CreateGoButton(Action onPressed, string tooltip = "Go to target", bool compact = false)
+    {
+        var btn = new Button
+        {
+            Text = "GO",
+            TooltipText = tooltip,
+            CustomMinimumSize = compact ? new Vector2(26.0f, 0.0f) : new Vector2(30.0f, CloseButtonSize),
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+            FocusMode = Control.FocusModeEnum.None,
+            MouseDefaultCursorShape = Control.CursorShape.PointingHand
+        };
+
+        var normal = CreateSidebarTabStyleBox(InsetBackground, PanelBorder);
+        normal.ContentMarginLeft = compact ? 6 : 7;
+        normal.ContentMarginRight = compact ? 6 : 7;
+        normal.ContentMarginTop = 2;
+        normal.ContentMarginBottom = 2;
+
+        var hover = CreateSidebarTabStyleBox(FilterChipActiveBackground, FilterChipActiveBorder);
+        hover.ContentMarginLeft = compact ? 6 : 7;
+        hover.ContentMarginRight = compact ? 6 : 7;
+        hover.ContentMarginTop = 2;
+        hover.ContentMarginBottom = 2;
+
+        var pressed = CreateSidebarTabStyleBox(ButtonPressedBackground, FilterChipActiveBorder);
+        pressed.ContentMarginLeft = compact ? 6 : 7;
+        pressed.ContentMarginRight = compact ? 6 : 7;
+        pressed.ContentMarginTop = 2;
+        pressed.ContentMarginBottom = 2;
+
+        btn.AddThemeFontOverride("font", RegularFont);
+        btn.AddThemeFontSizeOverride("font_size", FontSizeCaption);
+        btn.AddThemeColorOverride("font_color", TextSecondary);
+        btn.AddThemeColorOverride("font_hover_color", TextPrimary);
+        btn.AddThemeColorOverride("font_pressed_color", TextPrimary);
+        btn.AddThemeStyleboxOverride("normal", normal);
+        btn.AddThemeStyleboxOverride("focus", new StyleBoxEmpty());
+        btn.AddThemeStyleboxOverride("hover", hover);
+        btn.AddThemeStyleboxOverride("pressed", pressed);
+        btn.Pressed += onPressed;
+
+        return btn;
+    }
 
     public static Button CreateSidebarTabButton(string text, Action onPressed, string tooltip = "Restore panel")
     {

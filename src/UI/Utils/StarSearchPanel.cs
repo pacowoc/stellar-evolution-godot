@@ -11,10 +11,9 @@ namespace StellarEvolution.UI.Utils;
 /// condition expressions, quick spectral/state/sort controls, click-to-fly results, and
 /// live 3D dimming of non-matching stars.
 /// </summary>
-public partial class StarSearchPanel : PanelContainer
+public partial class StarSearchPanel : FloatingWindowPanel
 {
     private const int MaxDisplayedResults = 60;
-    private const float MaxResultsHeightPx = 240.0f;
 
     private static readonly string[] SpectralBuckets =
     [
@@ -85,28 +84,49 @@ public partial class StarSearchPanel : PanelContainer
     public StarSearchPanel()
     {
         _currentQuery = StarSearchFilter.Parse("", null, null, false, StarSortMode.Distance);
-
-        AnchorLeft = 0.5f;
-        AnchorRight = 0.5f;
-        AnchorTop = 0.0f;
-        AnchorBottom = 0.0f;
-        GrowHorizontal = GrowDirection.Both;
-        OffsetLeft = -ExponentialTheme.SearchPanelWidth * 0.5f;
-        OffsetRight = ExponentialTheme.SearchPanelWidth * 0.5f;
-        OffsetTop = ExponentialTheme.DefaultPanelMargin;
-        OffsetBottom = ExponentialTheme.DefaultPanelMargin;
-        CustomMinimumSize = new Vector2(ExponentialTheme.SearchPanelWidth, 0.0f);
-        MouseFilter = MouseFilterEnum.Stop;
-
-        ExponentialTheme.ApplyPanelStyle(this);
+        MinWindowSize = new Vector2(264.0f, 170.0f);
         BuildUi();
+    }
+
+    public override void _Ready()
+    {
+        base._Ready();
+        ConfigureInitialPlacement(DockPreset.TopCenter, ExponentialTheme.SearchPanelWidth, height: 290.0f);
     }
 
     private void BuildUi()
     {
-        var root = new VBoxContainer();
+        var root = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill
+        };
         root.AddThemeConstantOverride("separation", 6);
         AddChild(root);
+
+        // 0. Draggable OS-style window header
+        var headerRow = new HBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill
+        };
+        headerRow.AddThemeConstantOverride("separation", 4);
+        RegisterDragHandle(headerRow);
+        root.AddChild(headerRow);
+
+        Label headerLabel = ExponentialTheme.CreateLabel(
+            "STAR SEARCH",
+            ExponentialTheme.FontSizeCaption,
+            ExponentialTheme.TextMuted
+        );
+        headerLabel.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        headerLabel.VerticalAlignment = VerticalAlignment.Center;
+        headerLabel.MouseFilter = MouseFilterEnum.Ignore;
+        headerRow.AddChild(headerLabel);
+
+        headerRow.AddChild(ExponentialTheme.CreateMinimizeButton(() => MinimizeRequested?.Invoke()));
+        headerRow.AddChild(ExponentialTheme.CreateCloseButton(() => CloseRequested?.Invoke()));
+
+        root.AddChild(ExponentialTheme.CreateHairlineSeparator());
 
         // 1. Top search bar row
         var topRow = new HBoxContainer();
@@ -127,8 +147,9 @@ public partial class StarSearchPanel : PanelContainer
         _isolateBtn.TooltipText = "Dim non-matching stars in 3D view";
         topRow.AddChild(_isolateBtn);
 
-        topRow.AddChild(ExponentialTheme.CreateCloseButton(OnCloseOrClearPressed));
-        topRow.AddChild(ExponentialTheme.CreateMinimizeButton(() => MinimizeRequested?.Invoke()));
+        Button clearBtn = ExponentialTheme.CreateFilterChipButton("Clear", ClearFilters);
+        clearBtn.TooltipText = "Clear search query and filters";
+        topRow.AddChild(clearBtn);
 
         // 2. Collapsible structured filter drawer
         _filterDrawer = new VBoxContainer { Visible = false };
@@ -204,10 +225,13 @@ public partial class StarSearchPanel : PanelContainer
         // 4. Matching star results scroll container
         _resultsScroll = new ScrollContainer
         {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
             HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
             VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
-            CustomMinimumSize = new Vector2(0.0f, MaxResultsHeightPx)
+            CustomMinimumSize = new Vector2(0.0f, 40.0f)
         };
+        ExponentialTheme.ApplyScrollbarTheme(_resultsScroll);
         root.AddChild(_resultsScroll);
 
         _resultsBox = new VBoxContainer
@@ -310,13 +334,10 @@ public partial class StarSearchPanel : PanelContainer
                 ExponentialTheme.TextFooter,
                 alignment: HorizontalAlignment.Center
             ));
-            _resultsScroll.CustomMinimumSize = new Vector2(0.0f, 34.0f);
             return;
         }
 
-        float rowH = 26.0f;
-        float desiredH = Math.Clamp(shown * (rowH + 2.0f), 34.0f, MaxResultsHeightPx);
-        _resultsScroll.CustomMinimumSize = new Vector2(0.0f, desiredH);
+        const float rowH = 22.0f;
 
         for (int i = 0; i < shown; i++)
         {
@@ -483,18 +504,6 @@ public partial class StarSearchPanel : PanelContainer
         int idx = Math.Clamp((int)index, 0, SortItems.Length - 1);
         _sortMode = SortItems[idx].Mode;
         RebuildQueryAndNotify();
-    }
-
-    private void OnCloseOrClearPressed()
-    {
-        if (_currentQuery.HasActiveFilter || (_queryInput != null && _queryInput.Text.Length > 0))
-        {
-            ClearFilters();
-        }
-        else
-        {
-            CloseRequested?.Invoke();
-        }
     }
 
     private void RebuildQueryAndNotify()
