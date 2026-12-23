@@ -83,7 +83,7 @@ public partial class ClusterInfoPanel : FloatingWindowPanel
         MouseFilter = MouseFilterEnum.Ignore;
         FocusMode = FocusModeEnum.None;
 
-        _sidebar = new UiSidebar { Name = "ClusterUiSidebar" };
+        _sidebar = new UiSidebar { Name = "ClusterUiSidebar", AlwaysVisible = true };
         GetParent()?.CallDeferred(Node.MethodName.AddChild, _sidebar);
 
         if (_chunkManager == null)
@@ -174,6 +174,17 @@ public partial class ClusterInfoPanel : FloatingWindowPanel
             {
                 TryConnectGalaxyManager();
             }
+
+            if (_sidebar != null && IsInstanceValid(_sidebar) && _chunkManager?.TargetCamera is OrbitCamera cam && IsInstanceValid(cam))
+            {
+                double speedMpcPerSec = AstronomicalUnits.ClusterUnitsToMpc(cam.CurrentDisplaySpeedUnitsPerSec);
+                float normLevel = (float)Math.Clamp(
+                    (Math.Log10(Math.Max(speedMpcPerSec, 0.1)) - Math.Log10(1.0)) / (Math.Log10(2000.0) - Math.Log10(1.0)),
+                    0.05,
+                    1.0
+                );
+                _sidebar.UpdateCameraSpeed(AstronomicalUnits.FormatSpeedParsecScale(speedMpcPerSec, 2), normLevel);
+            }
             return;
         }
 
@@ -191,7 +202,7 @@ public partial class ClusterInfoPanel : FloatingWindowPanel
         if (@event is not InputEventKey keyEvent || !keyEvent.Pressed || keyEvent.Echo)
             return;
 
-        if (keyEvent.Keycode == Key.H)
+        if (Keybinds.Matches(keyEvent, KeyAction.ToggleUi))
         {
             if (_sidebar != null)
             {
@@ -209,7 +220,7 @@ public partial class ClusterInfoPanel : FloatingWindowPanel
             return;
         }
 
-        if (keyEvent.Keycode == Key.Backspace &&
+        if (Keybinds.Matches(keyEvent, KeyAction.StepBack) &&
             _galaxyManager != null &&
             IsInstanceValid(_galaxyManager) &&
             _galaxyManager.SelectedGalaxy != null)
@@ -219,7 +230,7 @@ public partial class ClusterInfoPanel : FloatingWindowPanel
             return;
         }
 
-        if (keyEvent.Keycode == Key.Escape)
+        if (Keybinds.Matches(keyEvent, KeyAction.CloseOrBack))
         {
             ClusterInfoPanel? topWin = GetFrontmostVisibleWindow();
             if (topWin != null)

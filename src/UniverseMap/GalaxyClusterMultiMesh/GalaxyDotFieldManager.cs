@@ -368,10 +368,7 @@ public partial class GalaxyDotFieldManager : Node3D
 		if (ChunkManager == null || !IsInstanceValid(ChunkManager) || !IsInspectingCluster)
 			return;
 
-		if (@event is InputEventKey keyEvent &&
-			keyEvent.Pressed &&
-			!keyEvent.Echo &&
-			(keyEvent.Keycode == Key.Enter || keyEvent.Keycode == Key.KpEnter))
+		if (Keybinds.Matches(@event, KeyAction.EnterSelection))
 		{
 			if (SelectedGalaxy != null)
 			{

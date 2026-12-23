@@ -8,22 +8,33 @@ using StellarEvolution.UniverseMap.GalaxyClusterMultiMesh;
 namespace StellarEvolution.GalaxyView;
 
 /// <summary>
-/// Standalone galaxy-level scene controller rendering a 128x128x128 volumetric
-/// <see cref="FogVolume"/> generated from peer-reviewed astrophysical structure profiles.
+/// Standalone galaxy-level scene controller rendering a 128x128x128-to-512x512x512
+/// raymarched 3D volume generated from peer-reviewed astrophysical structure profiles.
 /// Restores the saved cluster map scene and all parameters when returning via ESC/Backspace/button.
 /// </summary>
 public partial class GalaxyViewController : Node3D
 {
-	private const float VolumeBoxDisplaySize = 22.0f;
+	public const float WorldScale = 100.0f;
+	private const float VolumeBoxDisplaySize = 22.0f * WorldScale;
 	private const float DefaultYaw = 0.55f;
 	private const float DefaultPitch = -0.48f;
-	private const float DefaultDistance = 26.0f;
-	private const float MinDistance = 0.0008f;
-	private const float MaxDistance = 56.0f;
-	private const float VolumeNearFadeMin = 0.10f;
+	private const float DefaultDistance = 26.0f * WorldScale;
+	private const float MinDistance = 0.00008f * WorldScale;
+	private const float MaxDistance = 56.0f * WorldScale;
+	private const float MinMoveSpeedScale = 0.00025f * WorldScale;
+	private const float MaxMoveSpeedScale = 4.0f * WorldScale;
+	private const float VolumeNearFadeMin = 0.0f;
+	private const float InteriorEmissionScale = 0.32f;
+	private const float InteriorDensityScale = 0.45f;
+	private const float ExteriorHaloKnee = 0.14f;
+	private const float InteriorHaloKnee = 0.24f;
+	private const float ExteriorHaloFloor = 0.04f;
+	private const float InteriorHaloFloor = 0.008f;
+	private const float ExteriorGlowIntensity = 0.22f;
+	private const float InteriorGlowIntensity = 0.13f;
+	private const float ExteriorGlowHdrThreshold = 1.15f;
+	private const float InteriorGlowHdrThreshold = 1.48f;
 	private const float MoveSpeed = 6.5f;
-	private const float FastMoveMultiplier = 3.0f;
-	private const float SlowMoveMultiplier = 0.3f;
 	private const float FocusTurnSpeed = 7.0f;
 	private const float FocusMoveSpeed = 5.5f;
 	private const float MaxPitchDegrees = 89.0f;
@@ -39,9 +50,10 @@ public partial class GalaxyViewController : Node3D
 	private ImageTexture3D? _volumeTexture;
 	private Godot.Environment _environment = null!;
 	private Camera3D _camera = null!;
-	private FogVolume _fogVolume = null!;
+	private Node3D _galaxyRoot = null!;
+	private MeshInstance3D _volumeMesh = null!;
 	private GalaxyStarChunkManager? _starManager;
-	private ShaderMaterial? _fogMaterial;
+	private ShaderMaterial? _volumeMaterial;
 	private MathLabel? _gridFormulaLabel;
 	private MathLabel? _fogGridValueLabel;
 	private MathLabel? _streamStatusLabel;
@@ -65,8 +77,11 @@ public partial class GalaxyViewController : Node3D
 	private int _pendingUploadSliceIndex;
 	private int _activeResolution;
 	private bool _reportedSessionError;
-	private float _volumeBoundingRadius = 11.0f;
+	private float _volumeBoundingRadius = 0.5f * VolumeBoxDisplaySize;
 	private float _starVolumeFadeWeight;
+	private float _kpcToDisplay = WorldScale;
+	private Vector3 _prevCameraPos;
+	private float _smoothedActualSpeedDisplay;
 
 	private Vector3 _cameraPos;
 	private Vector3 _pivot = Vector3.Zero;
@@ -99,12 +114,13 @@ public partial class GalaxyViewController : Node3D
 			_snapshot = GalaxySceneSnapshot.FromGalaxy(fallback, UniverseMapState.ActiveContext);
 		}
 
-		BuildEnvironmentAndFog();
+		BuildEnvironmentAndVolume();
 		BuildCamera();
 		BuildHud();
 
 		Basis startBasis = Basis.FromEuler(new Vector3(DefaultPitch, DefaultYaw, 0.0f), EulerOrder.Yxz);
 		_cameraPos = startBasis * new Vector3(0.0f, 0.0f, DefaultDistance);
+		_prevCameraPos = _cameraPos;
 		_targetRadialDir = _cameraPos.Normalized();
 		_distance = DefaultDistance;
 		_targetDistance = DefaultDistance;
@@ -145,7 +161,7 @@ public partial class GalaxyViewController : Node3D
 		_volumeTexture = null;
 	}
 
-	private void BuildEnvironmentAndFog()
+	private void BuildEnvironmentAndVolume()
 	{
 		var env = new Godot.Environment
 		{
@@ -154,12 +170,6 @@ public partial class GalaxyViewController : Node3D
 			TonemapMode = Godot.Environment.ToneMapper.Aces,
 			TonemapExposure = 1.0f,
 			TonemapWhite = 6.0f,
-			VolumetricFogEnabled = true,
-			VolumetricFogDensity = 0.0f,
-			VolumetricFogLength = 42.0f,
-			VolumetricFogDetailSpread = 1.1f,
-			VolumetricFogTemporalReprojectionEnabled = true,
-			VolumetricFogTemporalReprojectionAmount = 0.85f,
 			GlowEnabled = true,
 			GlowIntensity = 0.22f,
 			GlowStrength = 0.50f,
@@ -176,11 +186,14 @@ public partial class GalaxyViewController : Node3D
 		};
 		AddChild(worldEnv);
 
-		Shader? fogShader = GD.Load<Shader>("res://src/shaders/galaxy_volume.gdshader");
-		var mat = new ShaderMaterial();
-		if (fogShader != null)
+		Shader? volumeShader = GD.Load<Shader>("res://src/shaders/galaxy_volume.gdshader");
+		var mat = new ShaderMaterial
 		{
-			mat.Shader = fogShader;
+			RenderPriority = -10
+		};
+		if (volumeShader != null)
+		{
+			mat.Shader = volumeShader;
 			mat.SetShaderParameter("star_density_scale", 0.08f);
 			mat.SetShaderParameter("dust_density_scale", 2.6f);
 			mat.SetShaderParameter("emission_scale", 1.3f);
@@ -189,26 +202,37 @@ public partial class GalaxyViewController : Node3D
 			mat.SetShaderParameter("halo_floor", 0.04f);
 			mat.SetShaderParameter("volume_resolution", 128.0f);
 			mat.SetShaderParameter("voxel_sharpness", 0.0f);
-			mat.SetShaderParameter("camera_world_pos", new Vector3(0.0f, 0.0f, DefaultDistance));
-			mat.SetShaderParameter("near_fade_inner", 0.01f);
-			mat.SetShaderParameter("near_fade_outer", 0.02f);
+			mat.SetShaderParameter("box_size_ref", Vector3.One * (VolumeBoxDisplaySize / WorldScale));
+			mat.SetShaderParameter("world_scale", WorldScale);
+			mat.SetShaderParameter("near_fade_inner", 0.01f * WorldScale);
+			mat.SetShaderParameter("near_fade_outer", 0.02f * WorldScale);
 			mat.SetShaderParameter("near_fade_min", 1.0f);
+			mat.SetShaderParameter("interior_emission_scale", 1.0f);
+			mat.SetShaderParameter("interior_density_scale", 1.0f);
 		}
 		else
 		{
 			GD.PushError("GalaxyViewController: Failed to load res://src/shaders/galaxy_volume.gdshader");
 		}
-		_fogMaterial = mat;
+		_volumeMaterial = mat;
 
-		_fogVolume = new FogVolume
+		_galaxyRoot = new Node3D
 		{
-			Name = "GalaxyFogVolume",
-			Shape = RenderingServer.FogVolumeShape.Box,
-			Size = Vector3.One * VolumeBoxDisplaySize,
-			Visible = false,
-			Material = mat
+			Name = "GalaxyRoot"
 		};
-		AddChild(_fogVolume);
+		AddChild(_galaxyRoot);
+
+		_volumeMesh = new MeshInstance3D
+		{
+			Name = "GalaxyVolumeMesh",
+			Mesh = new BoxMesh { Size = Vector3.One },
+			MaterialOverride = mat,
+			CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+			IgnoreOcclusionCulling = true,
+			ExtraCullMargin = VolumeBoxDisplaySize,
+			Visible = false
+		};
+		_galaxyRoot.AddChild(_volumeMesh);
 
 		_starManager = new GalaxyStarChunkManager
 		{
@@ -217,7 +241,7 @@ public partial class GalaxyViewController : Node3D
 		_starManager.StarSelected += OnStarSelected;
 		_starManager.NebulaSelected += OnNebulaSelected;
 		_starManager.SmbhSelected += OnSmbhSelected;
-		_fogVolume.AddChild(_starManager);
+		_galaxyRoot.AddChild(_starManager);
 
 		// Kick off progressive background GPU refinement (128³ → 256³ → 512³) without blocking _Ready
 		_refinementSession = GalaxyVolumeGenerator.StartProgressiveRefinement(_snapshot);
@@ -234,8 +258,8 @@ public partial class GalaxyViewController : Node3D
 			Name = "GalaxyOrbitCamera",
 			Current = true,
 			Fov = 55.0f,
-			Near = 0.05f,
-			Far = 250.0f
+			Near = 0.05f * WorldScale,
+			Far = 250.0f * WorldScale
 		};
 		AddChild(_camera);
 	}
@@ -250,7 +274,7 @@ public partial class GalaxyViewController : Node3D
 		AddChild(uiLayer);
 		_uiLayer = uiLayer;
 
-		_sidebar = new UiSidebar { Name = "GalaxyUiSidebar" };
+		_sidebar = new UiSidebar { Name = "GalaxyUiSidebar", AlwaysVisible = true };
 		uiLayer.AddChild(_sidebar);
 
 		var panel = new FloatingWindowPanel
@@ -434,7 +458,7 @@ public partial class GalaxyViewController : Node3D
 			? $"{_snapshot.StarFormationRate:F3} M_\u2609/yr"
 			: $"{_snapshot.StarFormationRate:F2} M_\u2609/yr";
 
-		_fogGridValueLabel = ExponentialTheme.AddKeyValueRow(structBox, "FogVolume Grid");
+		_fogGridValueLabel = ExponentialTheme.AddKeyValueRow(structBox, "Volume Grid");
 		_fogGridValueLabel.Text = $"{GalaxyVolumeGenerator.Resolution}^3 Baking...";
 
 		_smbhHudValueLabel = ExponentialTheme.AddKeyValueRow(structBox, "Central BH  M_{BH}");
@@ -447,7 +471,7 @@ public partial class GalaxyViewController : Node3D
 
 		var searchButton = new Button
 		{
-			Text = "\u2315  SEARCH ACTIVE STARS  (/)",
+			Text = $"\u2315  SEARCH ACTIVE STARS  ({Keybinds.GetPrimaryLabel(KeyAction.OpenSearch)})",
 			FocusMode = Control.FocusModeEnum.None,
 			MouseDefaultCursorShape = Control.CursorShape.PointingHand
 		};
@@ -513,7 +537,7 @@ public partial class GalaxyViewController : Node3D
 		rootVBox.AddChild(backButton);
 
 		Label hudFooter = ExponentialTheme.CreateLabel(
-			"Drag rotate  \u00b7  WASD/QE fly  \u00b7  Scroll zoom  \u00b7  / search  \u00b7  H UI  \u00b7  R reset",
+			$"Drag rotate  \u00b7  WASD/QE fly  \u00b7  Scroll zoom  \u00b7  {Keybinds.GetPrimaryLabel(KeyAction.OpenSearch)} search  \u00b7  {Keybinds.GetPrimaryLabel(KeyAction.ToggleUi)} UI  \u00b7  {Keybinds.GetPrimaryLabel(KeyAction.ResetCamera)} reset",
 			ExponentialTheme.FontSizeCaption,
 			ExponentialTheme.TextFooter,
 			alignment: HorizontalAlignment.Center
@@ -611,7 +635,7 @@ public partial class GalaxyViewController : Node3D
 
 		Vector3 wp = _starManager.FocusNebula(nebula);
 		float nebRad = _starManager.GetNebulaVisualRadiusDisplay(nebula);
-		float standoff = Math.Clamp(MathF.Max(nebRad * 2.5f, 0.25f), MinDistance * 4.0f, 6.0f);
+		float standoff = Math.Clamp(MathF.Max(nebRad * 2.5f, 0.25f * WorldScale), MinDistance * 4.0f, 6.0f * WorldScale);
 		FocusOnTarget(wp, standoff);
 	}
 
@@ -802,7 +826,7 @@ public partial class GalaxyViewController : Node3D
 		if (_isMovingToTarget)
 		{
 			Vector3 posDelta = _targetCameraPos - _cameraPos;
-			if (posDelta.LengthSquared() < 1e-8f)
+			if (posDelta.LengthSquared() < 1e-8f * WorldScale * WorldScale)
 			{
 				_cameraPos = _targetCameraPos;
 				_isMovingToTarget = false;
@@ -818,7 +842,7 @@ public partial class GalaxyViewController : Node3D
 		if (_isZoomingToTarget)
 		{
 			float diff = _targetDistance - _distance;
-			if (Mathf.Abs(diff) <= MathF.Max(_targetDistance * 1e-4f, 1e-6f))
+			if (Mathf.Abs(diff) <= MathF.Max(_targetDistance * 1e-4f, 1e-6f * WorldScale))
 			{
 				_distance = _targetDistance;
 				_isZoomingToTarget = false;
@@ -832,18 +856,13 @@ public partial class GalaxyViewController : Node3D
 			camChanged = true;
 		}
 
-		// Camera-relative WASD / Q/E exploration inside the galaxy (suppressed while typing in search bar)
+		// Camera-relative exploration inside the galaxy (suppressed while typing in search bar)
 		Vector3 move = Vector3.Zero;
 		if (!IsTextInputFocused())
 		{
 			Vector3 fwd = -_camera.GlobalTransform.Basis.Z.Normalized();
 			Vector3 right = _camera.GlobalTransform.Basis.X.Normalized();
-			if (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up)) move += fwd;
-			if (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down)) move -= fwd;
-			if (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right)) move += right;
-			if (Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left)) move -= right;
-			if (Input.IsKeyPressed(Key.E) || Input.IsKeyPressed(Key.Space)) move += Vector3.Up;
-			if (Input.IsKeyPressed(Key.Q) || Input.IsKeyPressed(Key.C)) move -= Vector3.Up;
+			move = Keybinds.GetMovementVector(fwd, right, Vector3.Up);
 		}
 
 		if (move.LengthSquared() > 0.001f)
@@ -851,9 +870,7 @@ public partial class GalaxyViewController : Node3D
 			_isMovingToTarget = false;
 			_isZoomingToTarget = false;
 			float focusDist = _cameraPos.DistanceTo(_pivot);
-			float speedScale = Math.Clamp(focusDist * 0.35f, 0.00025f, 4.0f);
-			if (Input.IsKeyPressed(Key.Shift)) speedScale *= FastMoveMultiplier;
-			else if (Input.IsKeyPressed(Key.Ctrl) || Input.IsKeyPressed(Key.Alt)) speedScale *= SlowMoveMultiplier;
+			float speedScale = Math.Clamp(focusDist * 0.35f, MinMoveSpeedScale, MaxMoveSpeedScale);
 
 			_cameraPos += move.Normalized() * (MoveSpeed * speedScale * dt);
 			float maxCamPos = _volumeBoundingRadius * 2.5f + MaxDistance;
@@ -868,6 +885,21 @@ public partial class GalaxyViewController : Node3D
 		if (camChanged)
 		{
 			UpdateCameraTransform();
+		}
+
+		float instantDisplaySpeed = dt > 1e-5f ? (_cameraPos - _prevCameraPos).Length() / dt : 0.0f;
+		float speedSmoothAlpha = 1.0f - MathF.Exp(-12.0f * dt);
+		_smoothedActualSpeedDisplay = Mathf.Lerp(_smoothedActualSpeedDisplay, instantDisplaySpeed, speedSmoothAlpha);
+		_prevCameraPos = _cameraPos;
+
+		if (_sidebar != null && IsInstanceValid(_sidebar))
+		{
+			float focusDistNow = _cameraPos.DistanceTo(_pivot);
+			float cruiseScale = Math.Clamp(focusDistNow * 0.35f, MinMoveSpeedScale, MaxMoveSpeedScale);
+			float displaySpeed = MathF.Max(_smoothedActualSpeedDisplay, MoveSpeed * cruiseScale);
+			double mpcPerSec = AstronomicalUnits.KpcToMpc(displaySpeed / MathF.Max(_kpcToDisplay, 1e-6f));
+			float normLevel = (float)Math.Clamp((Math.Log10(Math.Max(mpcPerSec, 1e-8)) + 7.0) / 6.0, 0.05, 1.0);
+			_sidebar.UpdateCameraSpeed(AstronomicalUnits.FormatSpeedParsecScale(mpcPerSec, 2), normLevel);
 		}
 
 		if (_starManager != null && IsInstanceValid(_starManager))
@@ -885,16 +917,24 @@ public partial class GalaxyViewController : Node3D
 				_starVolumeFadeWeight = 0.0f;
 			}
 
-			if (_fogMaterial != null)
+			if (_volumeMaterial != null)
 			{
-				float starR = MathF.Max(_starManager.CurrentRenderRadiusDisplay, 0.0005f);
-				_fogMaterial.SetShaderParameter("near_fade_inner", starR * 0.55f);
-				_fogMaterial.SetShaderParameter("near_fade_outer", starR);
-				_fogMaterial.SetShaderParameter("near_fade_min", Mathf.Lerp(1.0f, VolumeNearFadeMin, _starVolumeFadeWeight));
+				float starR = MathF.Max(_starManager.CurrentRenderRadiusDisplay, 0.0005f * WorldScale);
+				float voxelSizeDisplay = VolumeBoxDisplaySize / MathF.Max(_activeResolution, 128);
+				float nearInner = MathF.Max(starR * 1.4f, voxelSizeDisplay * 2.5f);
+				float nearOuter = MathF.Max(starR * 3.5f, voxelSizeDisplay * 7.5f);
+				_volumeMaterial.SetShaderParameter("near_fade_inner", nearInner);
+				_volumeMaterial.SetShaderParameter("near_fade_outer", nearOuter);
+				_volumeMaterial.SetShaderParameter("near_fade_min", Mathf.Lerp(1.0f, VolumeNearFadeMin, _starVolumeFadeWeight));
+				_volumeMaterial.SetShaderParameter("interior_emission_scale", Mathf.Lerp(1.0f, InteriorEmissionScale, _starVolumeFadeWeight));
+				_volumeMaterial.SetShaderParameter("interior_density_scale", Mathf.Lerp(1.0f, InteriorDensityScale, _starVolumeFadeWeight));
+				_volumeMaterial.SetShaderParameter("halo_knee", Mathf.Lerp(ExteriorHaloKnee, InteriorHaloKnee, _starVolumeFadeWeight));
+				_volumeMaterial.SetShaderParameter("halo_floor", Mathf.Lerp(ExteriorHaloFloor, InteriorHaloFloor, _starVolumeFadeWeight));
 			}
 			if (_environment != null)
 			{
-				_environment.VolumetricFogDetailSpread = Mathf.Lerp(1.1f, 2.0f, _starVolumeFadeWeight);
+				_environment.GlowIntensity = Mathf.Lerp(ExteriorGlowIntensity, InteriorGlowIntensity, _starVolumeFadeWeight);
+				_environment.GlowHdrThreshold = Mathf.Lerp(ExteriorGlowHdrThreshold, InteriorGlowHdrThreshold, _starVolumeFadeWeight);
 			}
 
 			if (_streamStatusLabel != null && IsInstanceValid(_streamStatusLabel))
@@ -1009,29 +1049,30 @@ public partial class GalaxyViewController : Node3D
 			MathF.Max(data.PhysicalSizeKpc.Y, data.PhysicalSizeKpc.Z)
 		);
 		float kpcToDisplay = VolumeBoxDisplaySize / MathF.Max(maxKpc, 1e-4f);
+		_kpcToDisplay = MathF.Max(kpcToDisplay, 1e-6f);
 		Vector3 displaySize = data.PhysicalSizeKpc * kpcToDisplay;
 		_volumeBoundingRadius = 0.5f * displaySize.Length();
 
 		float voxelSharpness = data.Resolution >= 512 ? 0.85f : (data.Resolution >= 256 ? 0.58f : 0.0f);
-		float temporalReproj = data.Resolution >= 512 ? 0.58f : (data.Resolution >= 256 ? 0.72f : 0.85f);
 		float edgeFade = data.Resolution >= 512 ? 0.014f : (data.Resolution >= 256 ? 0.025f : 0.05f);
 
-		if (_fogMaterial != null)
+		if (_volumeMaterial != null)
 		{
-			_fogMaterial.SetShaderParameter("density_volume", _volumeTexture);
-			_fogMaterial.SetShaderParameter("volume_resolution", (float)data.Resolution);
-			_fogMaterial.SetShaderParameter("voxel_sharpness", voxelSharpness);
-			_fogMaterial.SetShaderParameter("edge_fade", edgeFade);
+			_volumeMaterial.SetShaderParameter("density_volume", _volumeTexture);
+			_volumeMaterial.SetShaderParameter("volume_resolution", (float)data.Resolution);
+			_volumeMaterial.SetShaderParameter("voxel_sharpness", voxelSharpness);
+			_volumeMaterial.SetShaderParameter("edge_fade", edgeFade);
+			_volumeMaterial.SetShaderParameter("box_size_ref", displaySize / WorldScale);
+			_volumeMaterial.SetShaderParameter("world_scale", WorldScale);
 		}
-		if (_environment != null)
+		if (_galaxyRoot != null && IsInstanceValid(_galaxyRoot))
 		{
-			_environment.VolumetricFogTemporalReprojectionAmount = temporalReproj;
+			_galaxyRoot.Basis = data.Orientation;
 		}
-		if (_fogVolume != null && IsInstanceValid(_fogVolume))
+		if (_volumeMesh != null && IsInstanceValid(_volumeMesh))
 		{
-			_fogVolume.Size = displaySize;
-			_fogVolume.Basis = data.Orientation;
-			_fogVolume.Visible = true;
+			_volumeMesh.Scale = displaySize;
+			_volumeMesh.Visible = true;
 		}
 		if (_starManager != null && IsInstanceValid(_starManager))
 		{
@@ -1069,7 +1110,7 @@ public partial class GalaxyViewController : Node3D
 
 		string backend = _usedGpu ? "GPU" : "CPU";
 		GD.Print(
-			$"[GalaxyView] Applied {data.Resolution}^3 FogVolume ({backend}) for " +
+			$"[GalaxyView] Applied {data.Resolution}^3 Volume ({backend}) for " +
 			$"{_snapshot.Name} ({_snapshot.Morphology}) fitted to " +
 			$"{_physicalSizeKpc.X:F1}x{_physicalSizeKpc.Y:F1}x{_physicalSizeKpc.Z:F1} kpc in {_lastGenerationMs:F1} ms."
 		);
@@ -1082,14 +1123,13 @@ public partial class GalaxyViewController : Node3D
 			if (IsTextInputFocused())
 				return;
 
-			if (keyEvent.Keycode == Key.Slash ||
-				(keyEvent.Keycode == Key.F && (keyEvent.CtrlPressed || keyEvent.MetaPressed)))
+			if (Keybinds.Matches(keyEvent, KeyAction.OpenSearch))
 			{
 				OpenStarSearchPanel(focusInput: true);
 				GetViewport()?.SetInputAsHandled();
 				return;
 			}
-			if (keyEvent.Keycode == Key.H)
+			if (Keybinds.Matches(keyEvent, KeyAction.ToggleUi))
 			{
 				if (_sidebar != null)
 				{
@@ -1105,7 +1145,7 @@ public partial class GalaxyViewController : Node3D
 				GetViewport()?.SetInputAsHandled();
 				return;
 			}
-			if (keyEvent.Keycode == Key.Escape)
+			if (Keybinds.Matches(keyEvent, KeyAction.CloseOrBack))
 			{
 				GetViewport()?.SetInputAsHandled();
 				ObjectInspectionWindow? topWin = GetFrontmostVisibleObjectWindow();
@@ -1119,13 +1159,13 @@ public partial class GalaxyViewController : Node3D
 				}
 				return;
 			}
-			if (keyEvent.Keycode == Key.Backspace)
+			if (Keybinds.Matches(keyEvent, KeyAction.StepBack))
 			{
 				GetViewport()?.SetInputAsHandled();
 				ReturnToClusterMap();
 				return;
 			}
-			if (keyEvent.Keycode == Key.R)
+			if (Keybinds.Matches(keyEvent, KeyAction.ResetCamera))
 			{
 				ResetCameraToGalaxyOverview();
 				GetViewport().SetInputAsHandled();
@@ -1143,7 +1183,7 @@ public partial class GalaxyViewController : Node3D
 						? MathF.Max(_starManager.SmbhVisualRadiusDisplay * 4.2f, MinDistance * 4.0f)
 						: (selectedIsStar
 							? Math.Min(curDist, MathF.Max(_starManager.CurrentRenderRadiusDisplay * 0.40f, MinDistance * 4.0f))
-							: Math.Clamp(curDist, MinDistance, 6.0f));
+							: Math.Clamp(curDist, MinDistance, 6.0f * WorldScale));
 					FocusOnTarget(wp, standoff);
 					GetViewport()?.SetInputAsHandled();
 				}
@@ -1277,7 +1317,7 @@ public partial class GalaxyViewController : Node3D
 		{
 			Vector3 offset = _cameraPos - _pivot;
 			float len = offset.Length();
-			if (len >= 1e-6f)
+			if (len >= 1e-6f * WorldScale)
 			{
 				_targetRadialDir = offset / len;
 				_distance = len;
@@ -1305,13 +1345,7 @@ public partial class GalaxyViewController : Node3D
 		float nearRef = (_starManager != null && _starManager.IsActive)
 			? MathF.Min(focusDist, _starManager.CurrentRenderRadiusDisplay)
 			: focusDist;
-		_camera.Near = Math.Clamp(nearRef * 0.01f, 0.00005f, 0.05f);
-
-		if (_environment != null)
-		{
-			_environment.VolumetricFogLength = Math.Clamp(MathF.Max(_distance, focusDist) + _pivot.Length() + _volumeBoundingRadius * 1.25f, 12.0f, 110.0f);
-		}
-		_fogMaterial?.SetShaderParameter("camera_world_pos", _camera.GlobalPosition);
+		_camera.Near = Math.Clamp(nearRef * 0.01f, 0.000005f * WorldScale, 0.05f * WorldScale);
 	}
 
 	public void ReturnToClusterMap()

@@ -31,8 +31,8 @@ public partial class GalaxyStarChunkManager : Node3D
     public const float MaxChunkSizePc = 64.0f;
 
     public const bool ShowNebulae = false;
-    public const float NebulaActivationDistance = 7.0f;
-    public const float NebulaFadeFullDistance = 2.5f;
+    public const float NebulaActivationDistance = 7.0f * GalaxyViewController.WorldScale;
+    public const float NebulaFadeFullDistance = 2.5f * GalaxyViewController.WorldScale;
 
     private readonly record struct CompletedStarChunk(
         Vector3I ChunkCoord,
@@ -61,13 +61,13 @@ public partial class GalaxyStarChunkManager : Node3D
     private GalacticIsmModel? _ismModel;
     private Vector3 _physicalSizeKpc;
     private Vector3 _boundsCenterKpc;
-    private float _kpcToDisplay = 1.0f;
+    private float _kpcToDisplay = GalaxyViewController.WorldScale;
     private bool _isInitialized;
     private bool _isStreamActive;
     private float _starVisibilityAlpha;
     private float _nebulaVisibilityAlpha;
     private float _chunkSizePc = 4.0f;
-    private float _chunkSizeDisplay = 0.005f;
+    private float _chunkSizeDisplay = 0.005f * GalaxyViewController.WorldScale;
     private double _activeStellarMassSolar;
     private double _localDensitySolarPerPc3;
 
@@ -80,7 +80,7 @@ public partial class GalaxyStarChunkManager : Node3D
     private MeshInstance3D? _smbhInstance;
     private ShaderMaterial? _smbhMaterial;
     private SphereMesh? _smbhMesh;
-    private float _smbhVisualRadiusDisplay = 0.002f;
+    private float _smbhVisualRadiusDisplay = 0.002f * GalaxyViewController.WorldScale;
     private float _smbhVisibilityAlpha;
 
     private readonly Dictionary<Vector3I, ActiveStarChunk> _activeChunks = [];
@@ -267,7 +267,7 @@ public partial class GalaxyStarChunkManager : Node3D
         if (nebulae.Count == 0)
             return;
 
-        float halfBox = 0.5f * MathF.Max(_physicalSizeKpc.X, MathF.Max(_physicalSizeKpc.Y, _physicalSizeKpc.Z)) * _kpcToDisplay + 4.0f;
+        float halfBox = 0.5f * MathF.Max(_physicalSizeKpc.X, MathF.Max(_physicalSizeKpc.Y, _physicalSizeKpc.Z)) * _kpcToDisplay + 4.0f * GalaxyViewController.WorldScale;
         var bounds = new Aabb(-Vector3.One * halfBox, Vector3.One * halfBox * 2.0f);
 
         _nebulaeMultiMesh = new MultiMesh
@@ -361,7 +361,7 @@ public partial class GalaxyStarChunkManager : Node3D
         float damp = 1.0f - MathF.Exp(-8.0f * Math.Clamp(dt, 0.0001f, 0.1f));
         if (ShowNebulae)
         {
-            float nebSpan = MathF.Max(NebulaActivationDistance - NebulaFadeFullDistance, 0.1f);
+            float nebSpan = MathF.Max(NebulaActivationDistance - NebulaFadeFullDistance, 0.1f * GalaxyViewController.WorldScale);
             float nebU = Math.Clamp((NebulaActivationDistance - distToBox) / nebSpan, 0.0f, 1.0f);
             float targetNebAlpha = nebU * nebU * (3.0f - 2.0f * nebU);
             _nebulaVisibilityAlpha = Mathf.Lerp(_nebulaVisibilityAlpha, targetNebAlpha, damp);
@@ -395,7 +395,7 @@ public partial class GalaxyStarChunkManager : Node3D
             float camToSmbh = camLocal.DistanceTo(SmbhLocalDisplayPos);
             float smbhVisR = MathF.Max(CurrentRenderRadiusDisplay * 4.5f, _smbhVisualRadiusDisplay * 35.0f);
             float innerFade = smbhVisR * 0.60f;
-            float smbhU = Math.Clamp((smbhVisR - camToSmbh) / MathF.Max(smbhVisR - innerFade, 1e-4f), 0.0f, 1.0f);
+            float smbhU = Math.Clamp((smbhVisR - camToSmbh) / MathF.Max(smbhVisR - innerFade, 1e-4f * GalaxyViewController.WorldScale), 0.0f, 1.0f);
             float targetSmbhAlpha = smbhU * smbhU * (3.0f - 2.0f * smbhU);
             _smbhVisibilityAlpha = Mathf.Lerp(_smbhVisibilityAlpha, targetSmbhAlpha, damp);
             if (_smbhVisibilityAlpha < 0.002f && targetSmbhAlpha <= 0.0f)
@@ -408,8 +408,8 @@ public partial class GalaxyStarChunkManager : Node3D
 
         // Very low parsec-scale star render distance: activate only when camera is inside/right next to the galaxy
         float renderRadDisp = CurrentRenderRadiusDisplay;
-        float activateDist = MathF.Max(renderRadDisp * 1.6f, 0.02f);
-        float unloadDist = MathF.Max(renderRadDisp * 2.4f, 0.04f);
+        float activateDist = MathF.Max(renderRadDisp * 1.6f, 0.02f * GalaxyViewController.WorldScale);
+        float unloadDist = MathF.Max(renderRadDisp * 2.4f, 0.04f * GalaxyViewController.WorldScale);
 
         if (!_isStreamActive && distToBox <= activateDist)
         {
@@ -424,7 +424,7 @@ public partial class GalaxyStarChunkManager : Node3D
         float targetAlpha = 0.0f;
         if (_isStreamActive)
         {
-            float u = Math.Clamp((activateDist - distToBox) / MathF.Max(activateDist, 1e-4f), 0.0f, 1.0f);
+            float u = Math.Clamp((activateDist - distToBox) / MathF.Max(activateDist, 1e-4f * GalaxyViewController.WorldScale), 0.0f, 1.0f);
             targetAlpha = u * u * (3.0f - 2.0f * u);
         }
 
@@ -1067,7 +1067,7 @@ public partial class GalaxyStarChunkManager : Node3D
                 float vpHeight = MathF.Max(GetViewport()?.GetVisibleRect().Size.Y ?? 720.0f, 1.0f);
                 float tanHalfFov = MathF.Tan(Mathf.DegToRad(camera.Fov) * 0.5f);
                 float projScale = vpHeight / MathF.Max(2.0f * tanHalfFov, 1e-4f);
-                float camDist = MathF.Max(camPos.DistanceTo(smbhWp), 1e-5f);
+                float camDist = MathF.Max(camPos.DistanceTo(smbhWp), 1e-5f * GalaxyViewController.WorldScale);
                 float hitPx = Math.Clamp(_smbhVisualRadiusDisplay * 0.5f * projScale / camDist, 14.0f, 48.0f);
                 if (screenPos.DistanceTo(camera.UnprojectPosition(smbhWp)) <= hitPx)
                 {
@@ -1138,7 +1138,7 @@ public partial class GalaxyStarChunkManager : Node3D
 
                 float camDist = camPos.DistanceTo(wp);
                 float radDisplay = neb.VisualRadiusKpc * _kpcToDisplay;
-                float hitPx = Math.Clamp(radDisplay * projScale / MathF.Max(camDist, 1e-4f), 12.0f, 44.0f);
+                float hitPx = Math.Clamp(radDisplay * projScale / MathF.Max(camDist, 1e-4f * GalaxyViewController.WorldScale), 12.0f, 44.0f);
                 Vector2 sp = camera.UnprojectPosition(wp);
                 float pxDist = screenPos.DistanceTo(sp);
                 if (pxDist <= hitPx && pxDist < bestScore)
@@ -1213,7 +1213,7 @@ public partial class GalaxyStarChunkManager : Node3D
                 rel *= 1.18f;
             rel = Math.Clamp(rel, 0.0048f, 0.072f);
         }
-        return rel * chunkSizeDisplay;
+        return rel * 0.2f * chunkSizeDisplay;
     }
 
     private static float ComputeEffectiveAbsMagV(StarStats st)

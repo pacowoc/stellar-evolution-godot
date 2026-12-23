@@ -16,6 +16,13 @@ public enum SidebarWindowCategory
     Other = 99
 }
 
+public enum CameraSpeedMode
+{
+    Normal,
+    Fast,
+    Slow
+}
+
 /// <summary>
 /// Full-height OS-style dock sidebar pinned flush to the extreme right edge of the viewport.
 /// Every created/opened window receives a permanent entry grouped under collapsible window-type
@@ -24,6 +31,71 @@ public enum SidebarWindowCategory
 /// </summary>
 public partial class UiSidebar : PanelContainer
 {
+    private sealed partial class SpeedGaugeIcon : Control
+    {
+        private float _normalizedLevel;
+        private CameraSpeedMode _mode = CameraSpeedMode.Normal;
+
+        public float NormalizedLevel
+        {
+            get => _normalizedLevel;
+            set
+            {
+                float clamped = Math.Clamp(value, 0.0f, 1.0f);
+                if (MathF.Abs(clamped - _normalizedLevel) <= 0.005f)
+                    return;
+                _normalizedLevel = clamped;
+                QueueRedraw();
+            }
+        }
+
+        public CameraSpeedMode Mode
+        {
+            get => _mode;
+            set
+            {
+                if (value == _mode)
+                    return;
+                _mode = value;
+                QueueRedraw();
+            }
+        }
+
+        public SpeedGaugeIcon()
+        {
+            CustomMinimumSize = new Vector2(18.0f, 16.0f);
+            MouseFilter = MouseFilterEnum.Ignore;
+        }
+
+        public override void _Draw()
+        {
+            float w = Size.X;
+            float h = Size.Y;
+            var center = new Vector2(w * 0.5f, h * 0.64f);
+            float radius = MathF.Min(w, h) * 0.42f;
+            float startAngle = Mathf.DegToRad(160.0f);
+            float sweep = Mathf.DegToRad(220.0f);
+
+            Color accent = _mode switch
+            {
+                CameraSpeedMode.Fast => ExponentialTheme.StageSubgiant,
+                CameraSpeedMode.Slow => ExponentialTheme.StagePostAgb,
+                _ => ExponentialTheme.FilterChipActiveBorder
+            };
+
+            DrawArc(center, radius, startAngle, startAngle + sweep, 20, ExponentialTheme.PanelBorder, 1.6f, true);
+            if (_normalizedLevel > 0.01f)
+            {
+                DrawArc(center, radius, startAngle, startAngle + sweep * _normalizedLevel, 20, accent, 2.0f, true);
+            }
+
+            float needleAngle = startAngle + sweep * _normalizedLevel;
+            var tip = center + new Vector2(MathF.Cos(needleAngle), MathF.Sin(needleAngle)) * (radius * 0.78f);
+            DrawLine(center, tip, ExponentialTheme.TextPrimary, 1.4f, true);
+            DrawCircle(center, 1.6f, ExponentialTheme.TextPrimary);
+        }
+    }
+
     private sealed class DockEntry
     {
         public required string Id { get; init; }
@@ -55,6 +127,28 @@ public partial class UiSidebar : PanelContainer
     private VBoxContainer _tabsBox = null!;
     private Button _bulkActionButton = null!;
     private Button _expandButton = null!;
+
+    private PanelContainer _speedInset = null!;
+    private SpeedGaugeIcon _speedIcon = null!;
+    private SpeedGaugeIcon _collapsedSpeedIcon = null!;
+    private Label _speedValueLabel = null!;
+    private Label _speedModeLabel = null!;
+    private bool _alwaysVisible;
+
+    public bool AlwaysVisible
+    {
+        get => _alwaysVisible;
+        set
+        {
+            if (_alwaysVisible == value)
+                return;
+            _alwaysVisible = value;
+            if (_tabsBox != null)
+            {
+                RefreshVisibility();
+            }
+        }
+    }
 
     private StyleBoxFlat _activeTabNormal = null!;
     private StyleBoxFlat _activeTabHover = null!;
@@ -162,7 +256,7 @@ public partial class UiSidebar : PanelContainer
 
         MouseFilter = MouseFilterEnum.Stop;
         FocusMode = FocusModeEnum.None;
-        Visible = false;
+        Visible = _alwaysVisible;
 
         _expandedStyleBox = ExponentialTheme.CreateSidebarStyleBox();
         _collapsedStyleBox = ExponentialTheme.CreateSidebarStyleBox();
@@ -229,6 +323,78 @@ public partial class UiSidebar : PanelContainer
             "Collapse sidebar to edge"
         ));
 
+        // Camera speed telemetry strip (top of dock)
+        _speedInset = new PanelContainer
+        {
+            Visible = false,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Pass
+        };
+        StyleBoxFlat speedStyle = ExponentialTheme.CreateInsetStyleBox();
+        speedStyle.ContentMarginLeft = 6;
+        speedStyle.ContentMarginRight = 6;
+        speedStyle.ContentMarginTop = 4;
+        speedStyle.ContentMarginBottom = 4;
+        _speedInset.AddThemeStyleboxOverride("panel", speedStyle);
+        _expandedRoot.AddChild(_speedInset);
+
+        var speedRow = new HBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore
+        };
+        speedRow.AddThemeConstantOverride("separation", 6);
+        _speedInset.AddChild(speedRow);
+
+        _speedIcon = new SpeedGaugeIcon
+        {
+            SizeFlagsVertical = SizeFlags.ShrinkCenter
+        };
+        speedRow.AddChild(_speedIcon);
+
+        var speedTextCol = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore
+        };
+        speedTextCol.AddThemeConstantOverride("separation", 1);
+        speedRow.AddChild(speedTextCol);
+
+        var speedHeaderRow = new HBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore
+        };
+        speedHeaderRow.AddThemeConstantOverride("separation", 4);
+        speedTextCol.AddChild(speedHeaderRow);
+
+        Label speedCaption = ExponentialTheme.CreateLabel(
+            "SPEED",
+            ExponentialTheme.FontSizeCaption,
+            ExponentialTheme.TextMuted
+        );
+        speedCaption.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        speedCaption.MouseFilter = MouseFilterEnum.Ignore;
+        speedHeaderRow.AddChild(speedCaption);
+
+        _speedModeLabel = ExponentialTheme.CreateLabel(
+            "",
+            ExponentialTheme.FontSizeCaption,
+            ExponentialTheme.TextSecondary,
+            alignment: HorizontalAlignment.Right
+        );
+        _speedModeLabel.MouseFilter = MouseFilterEnum.Ignore;
+        speedHeaderRow.AddChild(_speedModeLabel);
+
+        _speedValueLabel = ExponentialTheme.CreateLabel(
+            "--",
+            ExponentialTheme.FontSizeBody,
+            ExponentialTheme.TextPrimary
+        );
+        _speedValueLabel.ClipText = true;
+        _speedValueLabel.MouseFilter = MouseFilterEnum.Ignore;
+        speedTextCol.AddChild(_speedValueLabel);
+
         _expandedRoot.AddChild(ExponentialTheme.CreateHairlineSeparator());
 
         var tabsScroll = new ScrollContainer
@@ -269,7 +435,16 @@ public partial class UiSidebar : PanelContainer
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill
         };
+        _collapsedRoot.AddThemeConstantOverride("separation", 4);
         AddChild(_collapsedRoot);
+
+        _collapsedSpeedIcon = new SpeedGaugeIcon
+        {
+            Visible = false,
+            SizeFlagsHorizontal = SizeFlags.ShrinkCenter,
+            MouseFilter = MouseFilterEnum.Pass
+        };
+        _collapsedRoot.AddChild(_collapsedSpeedIcon);
 
         _expandButton = new Button
         {
@@ -780,9 +955,46 @@ public partial class UiSidebar : PanelContainer
         }
     }
 
+    public void UpdateCameraSpeed(string speedText, float normalizedLevel, CameraSpeedMode mode = CameraSpeedMode.Normal)
+    {
+        EnsureReady();
+
+        if (!_speedInset.Visible) _speedInset.Visible = true;
+        if (!_collapsedSpeedIcon.Visible) _collapsedSpeedIcon.Visible = true;
+
+        _speedValueLabel.Text = speedText;
+
+        string modeLabel = mode switch
+        {
+            CameraSpeedMode.Fast => "FAST",
+            CameraSpeedMode.Slow => "SLOW",
+            _ => ""
+        };
+        Color modeColor = mode switch
+        {
+            CameraSpeedMode.Fast => ExponentialTheme.StageSubgiant,
+            CameraSpeedMode.Slow => ExponentialTheme.StagePostAgb,
+            _ => ExponentialTheme.TextSecondary
+        };
+        _speedModeLabel.Text = modeLabel;
+        _speedModeLabel.AddThemeColorOverride("font_color", modeColor);
+
+        string tip = string.IsNullOrEmpty(modeLabel)
+            ? $"Camera speed: {speedText}"
+            : $"Camera speed: {speedText} ({modeLabel})";
+        _speedInset.TooltipText = tip;
+        _collapsedSpeedIcon.TooltipText = tip;
+
+        _speedIcon.NormalizedLevel = normalizedLevel;
+        _speedIcon.Mode = mode;
+        _collapsedSpeedIcon.NormalizedLevel = normalizedLevel;
+        _collapsedSpeedIcon.Mode = mode;
+    }
+
     private void RefreshVisibility()
     {
-        if (_entries.Count == 0)
+        bool shouldShow = _alwaysVisible || _entries.Count > 0;
+        if (!shouldShow)
         {
             _isCollapsed = false;
             Visible = false;

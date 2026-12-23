@@ -8,8 +8,8 @@ render_mode
 	fog_disabled;
 
 uniform float global_alpha = 1.0;
-uniform float render_radius = 0.05;
-uniform float display_to_pc = 1000.0;
+uniform float render_radius = 5.0;
+uniform float display_to_pc = 10.0;
 
 varying float v_profile;
 varying float v_abs_mag_v;

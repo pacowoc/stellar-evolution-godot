@@ -325,7 +325,7 @@ public partial class FloatingWindowPanel : PanelContainer
             Vector2 vpSize = GetViewportSizeSafe();
             Vector2 nextPos = mm.GlobalPosition - _dragOffset;
 
-            if (!Input.IsKeyPressed(Key.Alt))
+            if (!Keybinds.IsPressed(KeyAction.BypassWindowSnap))
             {
                 nextPos = SnapDragPosition(nextPos, vpSize);
             }
@@ -456,7 +456,7 @@ public partial class FloatingWindowPanel : PanelContainer
         float right = _resizeStartRect.End.X;
         float bottom = _resizeStartRect.End.Y;
 
-        bool snap = !Input.IsKeyPressed(Key.Alt);
+        bool snap = !Keybinds.IsPressed(KeyAction.BypassWindowSnap);
         float thresh = ExponentialTheme.WindowSnapThreshold;
         float margin = ExponentialTheme.DefaultPanelMargin;
         float gap = ExponentialTheme.WindowSnapGap;

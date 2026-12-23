@@ -436,7 +436,7 @@ public partial class StarSearchPanel : FloatingWindowPanel
 
     private void OnQueryGuiInput(InputEvent @event)
     {
-        if (@event is InputEventKey key && key.Pressed && !key.Echo && key.Keycode == Key.Escape)
+        if (Keybinds.Matches(@event, KeyAction.CloseOrBack))
         {
             _queryInput.ReleaseFocus();
             GetViewport()?.SetInputAsHandled();

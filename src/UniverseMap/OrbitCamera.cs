@@ -1,4 +1,5 @@
 using Godot;
+using StellarEvolution.UI.Utils;
 
 namespace StellarEvolution.UniverseMap;
 
@@ -17,8 +18,6 @@ public partial class OrbitCamera : Camera3D
     [ExportGroup("Movement")]
     [Export] public Vector3 TargetPosition { get; set; } = Vector3.Zero;
     [Export] public float MoveSpeed { get; set; } = 5.0f;
-    [Export] public float FastMoveMultiplier { get; set; } = 3.0f;
-    [Export] public float SlowMoveMultiplier { get; set; } = 0.3f;
     [Export] public float FocusMoveSpeed { get; set; } = 4.5f;
     [Export] public float SelectedMoveMultiplier { get; set; } = 0.06f;
     [Export] public float FocusDistanceMultiplier { get; set; } = 5.0f;
@@ -62,11 +61,16 @@ public partial class OrbitCamera : Camera3D
     private const float DragThreshold = 5.0f;
     private float _scrollVelocity = 0.0f;
     private float _targetZoomLogVelocity = 0.0f;
+    private Vector3 _prevPosition;
+    private float _smoothedActualSpeed;
 
     public bool HasTarget => _hasTarget;
     public float Yaw => _yaw;
     public float Pitch => _pitch;
     public bool IsSlowMovementMode => _isSlowMovementMode;
+    public float CurrentCruiseSpeedUnitsPerSec => MoveSpeed * GetSpeedMultiplier();
+    public float CurrentActualSpeedUnitsPerSec => _smoothedActualSpeed;
+    public float CurrentDisplaySpeedUnitsPerSec => Mathf.Max(_smoothedActualSpeed, CurrentCruiseSpeedUnitsPerSec);
 
     public override void _Ready()
     {
@@ -80,6 +84,7 @@ public partial class OrbitCamera : Camera3D
             _pitch = UniverseMapState.SavedCameraPitch;
             _isSlowMovementMode = UniverseMapState.SavedCameraSlowMode;
             ApplyRotation();
+            _prevPosition = Position;
             return;
         }
 
@@ -88,6 +93,7 @@ public partial class OrbitCamera : Camera3D
         _pitch = Mathf.Clamp(euler.X, -maxPitch, maxPitch);
         _yaw = euler.Y;
         ApplyRotation();
+        _prevPosition = Position;
     }
 
     public void FocusOn(
@@ -324,25 +330,7 @@ public partial class OrbitCamera : Camera3D
         Vector3 right = GlobalTransform.Basis.X.Normalized();
         Vector3 up = Vector3.Up;
 
-        Vector3 moveInput = Vector3.Zero;
-
-        // Forward / Backward
-        if (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up))
-            moveInput += forward;
-        if (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down))
-            moveInput -= forward;
-
-        // Strafe Left / Right
-        if (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right))
-            moveInput += right;
-        if (Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left))
-            moveInput -= right;
-
-        // Elevation Up / Down
-        if (Input.IsKeyPressed(Key.E) || Input.IsKeyPressed(Key.Space))
-            moveInput += up;
-        if (Input.IsKeyPressed(Key.Q) || Input.IsKeyPressed(Key.C))
-            moveInput -= up;
+        Vector3 moveInput = Keybinds.GetMovementVector(forward, right, up);
 
         if (moveInput.LengthSquared() > 0.0001f)
         {
@@ -350,6 +338,11 @@ public partial class OrbitCamera : Camera3D
             _targetZoomLogVelocity = 0.0f;
             Position += moveInput.Normalized() * currentSpeed * deltaFloat;
         }
+
+        float instantSpeed = deltaFloat > 1e-5f ? (Position - _prevPosition).Length() / deltaFloat : 0.0f;
+        float speedAlpha = 1.0f - Mathf.Exp(-12.0f * deltaFloat);
+        _smoothedActualSpeed = Mathf.Lerp(_smoothedActualSpeed, instantSpeed, speedAlpha);
+        _prevPosition = Position;
     }
 
     public override void _UnhandledInput(InputEvent @event)
@@ -436,24 +429,10 @@ public partial class OrbitCamera : Camera3D
         }
     }
 
-    private float GetSpeedMultiplier()
-    {
-        float modeMult = _isSlowMovementMode ? SelectedMoveMultiplier : 1.0f;
-        if (Input.IsKeyPressed(Key.Shift))
-            return modeMult * FastMoveMultiplier;
-        if (Input.IsKeyPressed(Key.Ctrl) || Input.IsKeyPressed(Key.Alt))
-            return modeMult * SlowMoveMultiplier;
-        return modeMult;
-    }
+    private float GetSpeedMultiplier() =>
+        _isSlowMovementMode ? SelectedMoveMultiplier : 1.0f;
 
-    private float GetZoomModifierMultiplier()
-    {
-        if (Input.IsKeyPressed(Key.Shift))
-            return FastMoveMultiplier;
-        if (Input.IsKeyPressed(Key.Ctrl) || Input.IsKeyPressed(Key.Alt))
-            return SlowMoveMultiplier;
-        return 1.0f;
-    }
+    private static float GetZoomModifierMultiplier() => 1.0f;
 
     private void AddScrollDelta(float amount)
     {

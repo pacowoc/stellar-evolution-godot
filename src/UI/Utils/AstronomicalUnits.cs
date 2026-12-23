@@ -331,4 +331,29 @@ public static class AstronomicalUnits
         string fmt = $"F{decimals}";
         return $"({mpc.X.ToString(fmt)}, {mpc.Y.ToString(fmt)}, {mpc.Z.ToString(fmt)}) Mpc";
     }
+
+    public static string FormatSpeedParsecScale(double mpcPerSec, int decimals = 2)
+    {
+        double abs = Math.Abs(mpcPerSec);
+        if (abs <= 0.0 || double.IsNaN(abs) || double.IsInfinity(abs))
+            return "0.0 km/s";
+
+        string fmt = $"F{decimals}";
+        if (abs >= 1000.0)
+            return $"{MpcToGpc(mpcPerSec).ToString(fmt)} Gpc/s";
+        if (abs >= 1.0)
+            return $"{mpcPerSec.ToString(fmt)} Mpc/s";
+        if (abs >= 1e-3)
+            return $"{MpcToKpc(mpcPerSec).ToString(fmt)} kpc/s";
+        if (abs >= 1e-8)
+            return $"{MpcToPc(mpcPerSec).ToString(fmt)} pc/s";
+        if (abs >= 1e-11)
+        {
+            double auPerSec = mpcPerSec * ParsecsPerMpc * AuPerParsec;
+            return $"{auPerSec.ToString(fmt)} AU/s";
+        }
+
+        double kmPerSec = mpcPerSec * ParsecsPerMpc * (MetersPerParsec / MetersPerKilometer);
+        return $"{kmPerSec:F1} km/s";
+    }
 }
